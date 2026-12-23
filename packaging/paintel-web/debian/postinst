@@ -1,0 +1,31 @@
+#!/bin/sh
+set -e
+
+case "$1" in
+  configure)
+    if ! id -u paintel >/dev/null 2>&1; then
+      adduser --system --group --no-create-home paintel
+    fi
+
+    if [ -f /etc/paintel/paintel-web.env ]; then
+      chown root:paintel /etc/paintel/paintel-web.env
+      chmod 0640 /etc/paintel/paintel-web.env
+    fi
+
+    if [ -d /run/systemd/system ]; then
+      systemctl daemon-reload
+      systemctl enable paintel-web.service >/dev/null 2>&1 || true
+    fi
+
+    if [ -f /etc/paintel/paintel-web.env ] && grep -q "CHANGE_ME" /etc/paintel/paintel-web.env; then
+      echo "Package installed. Configure /etc/paintel/paintel-web.env and run: systemctl start paintel-web"
+      exit 0
+    fi
+
+    if [ -d /run/systemd/system ]; then
+      systemctl restart paintel-web.service
+    fi
+    ;;
+esac
+
+exit 0

@@ -1,0 +1,24 @@
+[Unit]
+Description=paintel-web — Stateless SvelteKit Web UI for paintel
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=paintel
+Group=paintel
+Environment=NODE_ENV=production
+EnvironmentFile=/etc/paintel/paintel-web.env
+WorkingDirectory=/opt/paintel-web
+ExecStart=/usr/bin/node /opt/paintel-web/dist/index.js
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+KillMode=mixed
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+SyslogIdentifier=paintel-web
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,4738 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "paintel-api",
+    "description": "Personal World-Model & Standing-Query Engine REST API",
+    "version": "0.1.1"
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    },
+    "schemas": {}
+  },
+  "paths": {
+    "/api/health": {
+      "get": {
+        "summary": "System heartbeats, active Ollama co-residency, 24h stage funnel, and errors",
+        "tags": [
+          "system"
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "version",
+                    "timestamp",
+                    "services",
+                    "ollama_ps",
+                    "queues",
+                    "funnel_24h",
+                    "recent_errors"
+                  ],
+                  "properties": {
+                    "status": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "ok"
+                          ]
+                        },
+                        {
+                          "type": "string",
+                          "enum": [
+                            "degraded"
+                          ]
+                        }
+                      ]
+                    },
+                    "version": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string"
+                    },
+                    "services": {
+                      "type": "object",
+                      "required": [
+                        "postgres",
+                        "ollama",
+                        "miniflux",
+                        "firecrawl",
+                        "searxng",
+                        "ntfy"
+                      ],
+                      "properties": {
+                        "postgres": {
+                          "type": "object",
+                          "required": [
+                            "ok",
+                            "latency_ms"
+                          ],
+                          "properties": {
+                            "ok": {
+                              "type": "boolean"
+                            },
+                            "latency_ms": {
+                              "anyOf": [
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "detail": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "ollama": {
+                          "type": "object",
+                          "required": [
+                            "ok",
+                            "latency_ms"
+                          ],
+                          "properties": {
+                            "ok": {
+                              "type": "boolean"
+                            },
+                            "latency_ms": {
+                              "anyOf": [
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "detail": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "miniflux": {
+                          "type": "object",
+                          "required": [
+                            "ok",
+                            "latency_ms"
+                          ],
+                          "properties": {
+                            "ok": {
+                              "type": "boolean"
+                            },
+                            "latency_ms": {
+                              "anyOf": [
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "detail": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "firecrawl": {
+                          "type": "object",
+                          "required": [
+                            "ok",
+                            "latency_ms"
+                          ],
+                          "properties": {
+                            "ok": {
+                              "type": "boolean"
+                            },
+                            "latency_ms": {
+                              "anyOf": [
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "detail": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "searxng": {
+                          "type": "object",
+                          "required": [
+                            "ok",
+                            "latency_ms"
+                          ],
+                          "properties": {
+                            "ok": {
+                              "type": "boolean"
+                            },
+                            "latency_ms": {
+                              "anyOf": [
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "detail": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "ntfy": {
+                          "type": "object",
+                          "required": [
+                            "ok",
+                            "latency_ms"
+                          ],
+                          "properties": {
+                            "ok": {
+                              "type": "boolean"
+                            },
+                            "latency_ms": {
+                              "anyOf": [
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "detail": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "ollama_ps": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "name"
+                        ],
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "size_vram": {
+                            "type": "number"
+                          },
+                          "context_length": {
+                            "type": "number"
+                          }
+                        }
+                      }
+                    },
+                    "queues": {
+                      "type": "object",
+                      "required": [
+                        "active_jobs",
+                        "pending_null_embeddings",
+                        "pending_unenriched_stubs"
+                      ],
+                      "properties": {
+                        "active_jobs": {
+                          "type": "number"
+                        },
+                        "pending_null_embeddings": {
+                          "type": "number"
+                        },
+                        "pending_unenriched_stubs": {
+                          "type": "number"
+                        }
+                      }
+                    },
+                    "funnel_24h": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "stage",
+                          "runs",
+                          "items_in",
+                          "items_out",
+                          "errors",
+                          "avg_duration_ms"
+                        ],
+                        "properties": {
+                          "stage": {
+                            "type": "string"
+                          },
+                          "runs": {
+                            "type": "number"
+                          },
+                          "items_in": {
+                            "type": "number"
+                          },
+                          "items_out": {
+                            "type": "number"
+                          },
+                          "errors": {
+                            "type": "number"
+                          },
+                          "avg_duration_ms": {
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    "recent_errors": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "created_at",
+                          "stage",
+                          "source_id",
+                          "message"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "number"
+                          },
+                          "created_at": {
+                            "type": "string"
+                          },
+                          "stage": {
+                            "type": "string"
+                          },
+                          "source_id": {
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/feeds": {
+      "get": {
+        "summary": "List all standing-query feeds",
+        "tags": [
+          "feeds"
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "id",
+                      "slug",
+                      "name",
+                      "allowed_types",
+                      "require_all_tags",
+                      "require_any_tags",
+                      "exclude_tags",
+                      "require_any_keywords",
+                      "require_all_keywords",
+                      "exclude_keywords",
+                      "center_name",
+                      "center_lat",
+                      "center_lng",
+                      "radius_miles",
+                      "include_remote",
+                      "max_price",
+                      "allow_unpriced",
+                      "only_free",
+                      "max_age_days",
+                      "seed_topics",
+                      "has_seed_embedding",
+                      "custom_rules",
+                      "auto_scout",
+                      "push_notify",
+                      "push_min_prob",
+                      "is_active",
+                      "created_at"
+                    ],
+                    "properties": {
+                      "id": {
+                        "type": "number"
+                      },
+                      "slug": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "allowed_types": {
+                        "type": "array",
+                        "items": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "enum": [
+                                "event"
+                              ]
+                            },
+                            {
+                              "type": "string",
+                              "enum": [
+                                "personal"
+                              ]
+                            },
+                            {
+                              "type": "string",
+                              "enum": [
+                                "listing"
+                              ]
+                            },
+                            {
+                              "type": "string",
+                              "enum": [
+                                "media"
+                              ]
+                            },
+                            {
+                              "type": "string",
+                              "enum": [
+                                "discussion"
+                              ]
+                            },
+                            {
+                              "type": "string",
+                              "enum": [
+                                "article"
+                              ]
+                            },
+                            {
+                              "type": "string",
+                              "enum": [
+                                "place"
+                              ]
+                            }
+                          ]
+                        }
+                      },
+                      "require_all_tags": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "require_any_tags": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "exclude_tags": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "require_any_keywords": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "require_all_keywords": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "exclude_keywords": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "center_name": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "center_lat": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "center_lng": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "radius_miles": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "include_remote": {
+                        "type": "boolean"
+                      },
+                      "max_price": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "allow_unpriced": {
+                        "type": "boolean"
+                      },
+                      "only_free": {
+                        "type": "boolean"
+                      },
+                      "max_age_days": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "seed_topics": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "has_seed_embedding": {
+                        "type": "boolean"
+                      },
+                      "custom_rules": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "required": [
+                            "rule_hash",
+                            "prompt",
+                            "mode"
+                          ],
+                          "properties": {
+                            "rule_hash": {
+                              "type": "string"
+                            },
+                            "prompt": {
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "mode": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "enum": [
+                                    "strict"
+                                  ]
+                                },
+                                {
+                                  "type": "string",
+                                  "enum": [
+                                    "permissive"
+                                  ]
+                                }
+                              ]
+                            }
+                          }
+                        }
+                      },
+                      "auto_scout": {
+                        "type": "boolean"
+                      },
+                      "push_notify": {
+                        "type": "boolean"
+                      },
+                      "push_min_prob": {
+                        "type": "number"
+                      },
+                      "is_active": {
+                        "type": "boolean"
+                      },
+                      "positive_prototypes_count": {
+                        "type": "number"
+                      },
+                      "negative_prototypes_count": {
+                        "type": "number"
+                      },
+                      "created_at": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Create a standing-query feed (embeds seed_topics & enqueues custom_rules)",
+        "tags": [
+          "feeds"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "name"
+                ],
+                "properties": {
+                  "slug": {
+                    "pattern": "^[a-z0-9][a-z0-9-]{1,62}$",
+                    "type": "string"
+                  },
+                  "name": {
+                    "minLength": 1,
+                    "maxLength": 120,
+                    "type": "string"
+                  },
+                  "allowed_types": {
+                    "minItems": 1,
+                    "type": "array",
+                    "items": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "event"
+                          ]
+                        },
+                        {
+                          "type": "string",
+                          "enum": [
+                            "personal"
+                          ]
+                        },
+                        {
+                          "type": "string",
+                          "enum": [
+                            "listing"
+                          ]
+                        },
+                        {
+                          "type": "string",
+                          "enum": [
+                            "media"
+                          ]
+                        },
+                        {
+                          "type": "string",
+                          "enum": [
+                            "discussion"
+                          ]
+                        },
+                        {
+                          "type": "string",
+                          "enum": [
+                            "article"
+                          ]
+                        },
+                        {
+                          "type": "string",
+                          "enum": [
+                            "place"
+                          ]
+                        }
+                      ]
+                    }
+                  },
+                  "require_all_tags": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "require_any_tags": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "exclude_tags": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "require_any_keywords": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "require_all_keywords": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "exclude_keywords": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "center_name": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "center_lat": {
+                    "anyOf": [
+                      {
+                        "minimum": -90,
+                        "maximum": 90,
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "center_lng": {
+                    "anyOf": [
+                      {
+                        "minimum": -180,
+                        "maximum": 180,
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "radius_miles": {
+                    "anyOf": [
+                      {
+                        "minimum": 0.5,
+                        "maximum": 5000,
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "include_remote": {
+                    "type": "boolean"
+                  },
+                  "max_price": {
+                    "anyOf": [
+                      {
+                        "minimum": 0,
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "allow_unpriced": {
+                    "type": "boolean"
+                  },
+                  "only_free": {
+                    "type": "boolean"
+                  },
+                  "max_age_days": {
+                    "anyOf": [
+                      {
+                        "minimum": 1,
+                        "maximum": 3650,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "seed_topics": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "custom_rules": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "prompt"
+                      ],
+                      "properties": {
+                        "rule_hash": {
+                          "type": "string"
+                        },
+                        "prompt": {
+                          "minLength": 1,
+                          "maxLength": 1000,
+                          "type": "string"
+                        },
+                        "mode": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "enum": [
+                                "strict"
+                              ]
+                            },
+                            {
+                              "type": "string",
+                              "enum": [
+                                "permissive"
+                              ]
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "auto_scout": {
+                    "type": "boolean"
+                  },
+                  "push_notify": {
+                    "type": "boolean"
+                  },
+                  "push_min_prob": {
+                    "exclusiveMinimum": 0,
+                    "exclusiveMaximum": 1,
+                    "type": "number"
+                  },
+                  "is_active": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "slug",
+                    "name",
+                    "allowed_types",
+                    "require_all_tags",
+                    "require_any_tags",
+                    "exclude_tags",
+                    "require_any_keywords",
+                    "require_all_keywords",
+                    "exclude_keywords",
+                    "center_name",
+                    "center_lat",
+                    "center_lng",
+                    "radius_miles",
+                    "include_remote",
+                    "max_price",
+                    "allow_unpriced",
+                    "only_free",
+                    "max_age_days",
+                    "seed_topics",
+                    "has_seed_embedding",
+                    "custom_rules",
+                    "auto_scout",
+                    "push_notify",
+                    "push_min_prob",
+                    "is_active",
+                    "created_at"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "number"
+                    },
+                    "slug": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "allowed_types": {
+                      "type": "array",
+                      "items": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "enum": [
+                              "event"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "personal"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "listing"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "media"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "discussion"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "article"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "place"
+                            ]
+                          }
+                        ]
+                      }
+                    },
+                    "require_all_tags": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "require_any_tags": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "exclude_tags": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "require_any_keywords": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "require_all_keywords": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "exclude_keywords": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "center_name": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "center_lat": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "center_lng": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "radius_miles": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "include_remote": {
+                      "type": "boolean"
+                    },
+                    "max_price": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "allow_unpriced": {
+                      "type": "boolean"
+                    },
+                    "only_free": {
+                      "type": "boolean"
+                    },
+                    "max_age_days": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "seed_topics": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "has_seed_embedding": {
+                      "type": "boolean"
+                    },
+                    "custom_rules": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "rule_hash",
+                          "prompt",
+                          "mode"
+                        ],
+                        "properties": {
+                          "rule_hash": {
+                            "type": "string"
+                          },
+                          "prompt": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "mode": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "strict"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "permissive"
+                                ]
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    "auto_scout": {
+                      "type": "boolean"
+                    },
+                    "push_notify": {
+                      "type": "boolean"
+                    },
+                    "push_min_prob": {
+                      "type": "number"
+                    },
+                    "is_active": {
+                      "type": "boolean"
+                    },
+                    "positive_prototypes_count": {
+                      "type": "number"
+                    },
+                    "negative_prototypes_count": {
+                      "type": "number"
+                    },
+                    "created_at": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/feeds/{slug}": {
+      "put": {
+        "summary": "Update a standing-query feed",
+        "tags": [
+          "feeds"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "name"
+                ],
+                "properties": {
+                  "slug": {
+                    "pattern": "^[a-z0-9][a-z0-9-]{1,62}$",
+                    "type": "string"
+                  },
+                  "name": {
+                    "minLength": 1,
+                    "maxLength": 120,
+                    "type": "string"
+                  },
+                  "allowed_types": {
+                    "minItems": 1,
+                    "type": "array",
+                    "items": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "event"
+                          ]
+                        },
+                        {
+                          "type": "string",
+                          "enum": [
+                            "personal"
+                          ]
+                        },
+                        {
+                          "type": "string",
+                          "enum": [
+                            "listing"
+                          ]
+                        },
+                        {
+                          "type": "string",
+                          "enum": [
+                            "media"
+                          ]
+                        },
+                        {
+                          "type": "string",
+                          "enum": [
+                            "discussion"
+                          ]
+                        },
+                        {
+                          "type": "string",
+                          "enum": [
+                            "article"
+                          ]
+                        },
+                        {
+                          "type": "string",
+                          "enum": [
+                            "place"
+                          ]
+                        }
+                      ]
+                    }
+                  },
+                  "require_all_tags": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "require_any_tags": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "exclude_tags": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "require_any_keywords": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "require_all_keywords": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "exclude_keywords": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "center_name": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "center_lat": {
+                    "anyOf": [
+                      {
+                        "minimum": -90,
+                        "maximum": 90,
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "center_lng": {
+                    "anyOf": [
+                      {
+                        "minimum": -180,
+                        "maximum": 180,
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "radius_miles": {
+                    "anyOf": [
+                      {
+                        "minimum": 0.5,
+                        "maximum": 5000,
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "include_remote": {
+                    "type": "boolean"
+                  },
+                  "max_price": {
+                    "anyOf": [
+                      {
+                        "minimum": 0,
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "allow_unpriced": {
+                    "type": "boolean"
+                  },
+                  "only_free": {
+                    "type": "boolean"
+                  },
+                  "max_age_days": {
+                    "anyOf": [
+                      {
+                        "minimum": 1,
+                        "maximum": 3650,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "seed_topics": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "custom_rules": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "prompt"
+                      ],
+                      "properties": {
+                        "rule_hash": {
+                          "type": "string"
+                        },
+                        "prompt": {
+                          "minLength": 1,
+                          "maxLength": 1000,
+                          "type": "string"
+                        },
+                        "mode": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "enum": [
+                                "strict"
+                              ]
+                            },
+                            {
+                              "type": "string",
+                              "enum": [
+                                "permissive"
+                              ]
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "auto_scout": {
+                    "type": "boolean"
+                  },
+                  "push_notify": {
+                    "type": "boolean"
+                  },
+                  "push_min_prob": {
+                    "exclusiveMinimum": 0,
+                    "exclusiveMaximum": 1,
+                    "type": "number"
+                  },
+                  "is_active": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "slug",
+                    "name",
+                    "allowed_types",
+                    "require_all_tags",
+                    "require_any_tags",
+                    "exclude_tags",
+                    "require_any_keywords",
+                    "require_all_keywords",
+                    "exclude_keywords",
+                    "center_name",
+                    "center_lat",
+                    "center_lng",
+                    "radius_miles",
+                    "include_remote",
+                    "max_price",
+                    "allow_unpriced",
+                    "only_free",
+                    "max_age_days",
+                    "seed_topics",
+                    "has_seed_embedding",
+                    "custom_rules",
+                    "auto_scout",
+                    "push_notify",
+                    "push_min_prob",
+                    "is_active",
+                    "created_at"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "number"
+                    },
+                    "slug": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "allowed_types": {
+                      "type": "array",
+                      "items": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "enum": [
+                              "event"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "personal"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "listing"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "media"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "discussion"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "article"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "place"
+                            ]
+                          }
+                        ]
+                      }
+                    },
+                    "require_all_tags": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "require_any_tags": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "exclude_tags": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "require_any_keywords": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "require_all_keywords": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "exclude_keywords": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "center_name": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "center_lat": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "center_lng": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "radius_miles": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "include_remote": {
+                      "type": "boolean"
+                    },
+                    "max_price": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "allow_unpriced": {
+                      "type": "boolean"
+                    },
+                    "only_free": {
+                      "type": "boolean"
+                    },
+                    "max_age_days": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "seed_topics": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "has_seed_embedding": {
+                      "type": "boolean"
+                    },
+                    "custom_rules": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "rule_hash",
+                          "prompt",
+                          "mode"
+                        ],
+                        "properties": {
+                          "rule_hash": {
+                            "type": "string"
+                          },
+                          "prompt": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "mode": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "strict"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "permissive"
+                                ]
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    "auto_scout": {
+                      "type": "boolean"
+                    },
+                    "push_notify": {
+                      "type": "boolean"
+                    },
+                    "push_min_prob": {
+                      "type": "number"
+                    },
+                    "is_active": {
+                      "type": "boolean"
+                    },
+                    "positive_prototypes_count": {
+                      "type": "number"
+                    },
+                    "negative_prototypes_count": {
+                      "type": "number"
+                    },
+                    "created_at": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete a standing-query feed",
+        "tags": [
+          "feeds"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "deleted",
+                    "slug"
+                  ],
+                  "properties": {
+                    "deleted": {
+                      "type": "boolean"
+                    },
+                    "slug": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/feeds/{slug}/items": {
+      "get": {
+        "summary": "Query ranked Feed Stream items with deterministic pagination",
+        "tags": [
+          "feeds"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "minimum": 1,
+              "maximum": 100,
+              "default": 30,
+              "type": "integer"
+            },
+            "in": "query",
+            "name": "limit",
+            "required": false
+          },
+          {
+            "schema": {
+              "minimum": 0,
+              "default": 0,
+              "type": "integer"
+            },
+            "in": "query",
+            "name": "offset",
+            "required": false
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "query",
+            "name": "as_of_ts",
+            "required": false
+          },
+          {
+            "schema": {
+              "type": "integer"
+            },
+            "in": "query",
+            "name": "refresh_seed",
+            "required": false
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "feed_slug",
+                    "as_of_ts",
+                    "refresh_seed",
+                    "limit",
+                    "offset",
+                    "has_more",
+                    "items"
+                  ],
+                  "properties": {
+                    "feed_slug": {
+                      "type": "string"
+                    },
+                    "as_of_ts": {
+                      "type": "string"
+                    },
+                    "refresh_seed": {
+                      "type": "number"
+                    },
+                    "limit": {
+                      "type": "number"
+                    },
+                    "offset": {
+                      "type": "number"
+                    },
+                    "has_more": {
+                      "type": "boolean"
+                    },
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "source_id",
+                          "url",
+                          "entity_type",
+                          "title",
+                          "summary",
+                          "image_url",
+                          "published_at",
+                          "starts_at",
+                          "ends_at",
+                          "is_all_day",
+                          "timezone",
+                          "rrule",
+                          "rrule_until",
+                          "location_name",
+                          "location_address",
+                          "location_lat",
+                          "location_lng",
+                          "distance_miles",
+                          "is_remote",
+                          "price",
+                          "is_free",
+                          "tags",
+                          "attributes",
+                          "is_leaf_enriched",
+                          "is_verifying",
+                          "reaction",
+                          "is_dismissed",
+                          "is_bookmarked",
+                          "bookmark_folder",
+                          "bookmark_note",
+                          "probability",
+                          "score_breakdown"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "number"
+                          },
+                          "source_id": {
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "url": {
+                            "type": "string"
+                          },
+                          "entity_type": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "event"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "personal"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "listing"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "media"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "discussion"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "article"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "place"
+                                ]
+                              }
+                            ]
+                          },
+                          "title": {
+                            "type": "string"
+                          },
+                          "summary": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "image_url": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "published_at": {
+                            "type": "string"
+                          },
+                          "starts_at": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "ends_at": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "is_all_day": {
+                            "type": "boolean"
+                          },
+                          "timezone": {
+                            "type": "string"
+                          },
+                          "rrule": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "rrule_until": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "location_name": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "location_address": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "location_lat": {
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "location_lng": {
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "distance_miles": {
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "is_remote": {
+                            "type": "boolean"
+                          },
+                          "price": {
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "is_free": {
+                            "type": "boolean"
+                          },
+                          "tags": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "attributes": {
+                            "type": "object",
+                            "additionalProperties": {}
+                          },
+                          "is_leaf_enriched": {
+                            "type": "boolean"
+                          },
+                          "is_verifying": {
+                            "type": "boolean"
+                          },
+                          "reaction": {
+                            "anyOf": [
+                              {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "enum": [
+                                      "veto"
+                                    ]
+                                  },
+                                  {
+                                    "type": "string",
+                                    "enum": [
+                                      "dislike"
+                                    ]
+                                  },
+                                  {
+                                    "type": "string",
+                                    "enum": [
+                                      "nudge"
+                                    ]
+                                  },
+                                  {
+                                    "type": "string",
+                                    "enum": [
+                                      "like"
+                                    ]
+                                  },
+                                  {
+                                    "type": "string",
+                                    "enum": [
+                                      "love"
+                                    ]
+                                  }
+                                ]
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "is_dismissed": {
+                            "type": "boolean"
+                          },
+                          "is_bookmarked": {
+                            "type": "boolean"
+                          },
+                          "bookmark_folder": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "bookmark_note": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "probability": {
+                            "type": "number"
+                          },
+                          "score_breakdown": {
+                            "type": "object",
+                            "required": [
+                              "z_base",
+                              "z_pos",
+                              "z_pos_combined",
+                              "z_neg",
+                              "z_age",
+                              "z_jitter"
+                            ],
+                            "properties": {
+                              "z_base": {
+                                "type": "number"
+                              },
+                              "z_pos": {
+                                "type": "number"
+                              },
+                              "z_pos_combined": {
+                                "type": "number"
+                              },
+                              "z_neg": {
+                                "type": "number"
+                              },
+                              "z_age": {
+                                "type": "number"
+                              },
+                              "z_jitter": {
+                                "type": "number"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/feeds/{slug}/funnel": {
+      "get": {
+        "summary": "Inspect cumulative survival counts across all 8 standing-query hard filter stages",
+        "tags": [
+          "feeds"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "feed_slug",
+                    "as_of_ts",
+                    "stages"
+                  ],
+                  "properties": {
+                    "feed_slug": {
+                      "type": "string"
+                    },
+                    "as_of_ts": {
+                      "type": "string"
+                    },
+                    "stages": {
+                      "type": "object",
+                      "required": [
+                        "total_live",
+                        "after_types",
+                        "after_tags",
+                        "after_keywords",
+                        "after_geography",
+                        "after_price",
+                        "after_temporal",
+                        "after_custom_rules",
+                        "verifying_pending"
+                      ],
+                      "properties": {
+                        "total_live": {
+                          "type": "number"
+                        },
+                        "after_types": {
+                          "type": "number"
+                        },
+                        "after_tags": {
+                          "type": "number"
+                        },
+                        "after_keywords": {
+                          "type": "number"
+                        },
+                        "after_geography": {
+                          "type": "number"
+                        },
+                        "after_price": {
+                          "type": "number"
+                        },
+                        "after_temporal": {
+                          "type": "number"
+                        },
+                        "after_custom_rules": {
+                          "type": "number"
+                        },
+                        "verifying_pending": {
+                          "type": "number"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/feeds/{slug}/calendar": {
+      "get": {
+        "summary": "Expand event RRULE occurrences server-side for Week/Month calendar view + Unscheduled tray",
+        "tags": [
+          "feeds"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "query",
+            "name": "view_start",
+            "required": false
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "query",
+            "name": "view_end",
+            "required": false
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "feed_slug",
+                    "view_start",
+                    "view_end",
+                    "occurrences",
+                    "unscheduled_events"
+                  ],
+                  "properties": {
+                    "feed_slug": {
+                      "type": "string"
+                    },
+                    "view_start": {
+                      "type": "string"
+                    },
+                    "view_end": {
+                      "type": "string"
+                    },
+                    "occurrences": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "item_id",
+                          "title",
+                          "summary",
+                          "url",
+                          "image_url",
+                          "occurrence_start",
+                          "occurrence_end",
+                          "is_all_day",
+                          "is_recurring",
+                          "timezone",
+                          "location_name",
+                          "is_remote",
+                          "price",
+                          "is_free",
+                          "tags",
+                          "reaction",
+                          "is_bookmarked"
+                        ],
+                        "properties": {
+                          "item_id": {
+                            "type": "number"
+                          },
+                          "title": {
+                            "type": "string"
+                          },
+                          "summary": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "url": {
+                            "type": "string"
+                          },
+                          "image_url": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "occurrence_start": {
+                            "type": "string"
+                          },
+                          "occurrence_end": {
+                            "type": "string"
+                          },
+                          "is_all_day": {
+                            "type": "boolean"
+                          },
+                          "is_recurring": {
+                            "type": "boolean"
+                          },
+                          "timezone": {
+                            "type": "string"
+                          },
+                          "location_name": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "is_remote": {
+                            "type": "boolean"
+                          },
+                          "price": {
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "is_free": {
+                            "type": "boolean"
+                          },
+                          "tags": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "reaction": {
+                            "anyOf": [
+                              {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "enum": [
+                                      "veto"
+                                    ]
+                                  },
+                                  {
+                                    "type": "string",
+                                    "enum": [
+                                      "dislike"
+                                    ]
+                                  },
+                                  {
+                                    "type": "string",
+                                    "enum": [
+                                      "nudge"
+                                    ]
+                                  },
+                                  {
+                                    "type": "string",
+                                    "enum": [
+                                      "like"
+                                    ]
+                                  },
+                                  {
+                                    "type": "string",
+                                    "enum": [
+                                      "love"
+                                    ]
+                                  }
+                                ]
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "is_bookmarked": {
+                            "type": "boolean"
+                          }
+                        }
+                      }
+                    },
+                    "unscheduled_events": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "title",
+                          "summary",
+                          "url",
+                          "location_name",
+                          "price",
+                          "is_free",
+                          "tags",
+                          "is_bookmarked"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "number"
+                          },
+                          "title": {
+                            "type": "string"
+                          },
+                          "summary": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "url": {
+                            "type": "string"
+                          },
+                          "location_name": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "price": {
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "is_free": {
+                            "type": "boolean"
+                          },
+                          "tags": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "is_bookmarked": {
+                            "type": "boolean"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/items/{id}/calendar.ics": {
+      "get": {
+        "summary": "Download RFC 5545 .ics calendar file for an event item",
+        "tags": [
+          "calendar"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          }
+        }
+      }
+    },
+    "/api/feeds/{slug}/map": {
+      "get": {
+        "summary": "Fetch geotagged items & radius circle for Nearby Hotspots Map",
+        "tags": [
+          "feeds"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "feed_slug",
+                    "center_name",
+                    "center_lat",
+                    "center_lng",
+                    "radius_miles",
+                    "pins"
+                  ],
+                  "properties": {
+                    "feed_slug": {
+                      "type": "string"
+                    },
+                    "center_name": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "center_lat": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "center_lng": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "radius_miles": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "pins": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "entity_type",
+                          "title",
+                          "summary",
+                          "url",
+                          "image_url",
+                          "lat",
+                          "lng",
+                          "approx_location",
+                          "location_name",
+                          "location_address",
+                          "distance_miles",
+                          "starts_at",
+                          "price",
+                          "is_free",
+                          "tags",
+                          "probability"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "number"
+                          },
+                          "entity_type": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "event"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "personal"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "listing"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "media"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "discussion"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "article"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "place"
+                                ]
+                              }
+                            ]
+                          },
+                          "title": {
+                            "type": "string"
+                          },
+                          "summary": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "url": {
+                            "type": "string"
+                          },
+                          "image_url": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "lat": {
+                            "type": "number"
+                          },
+                          "lng": {
+                            "type": "number"
+                          },
+                          "approx_location": {
+                            "type": "boolean"
+                          },
+                          "location_name": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "location_address": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "distance_miles": {
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "starts_at": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "price": {
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "is_free": {
+                            "type": "boolean"
+                          },
+                          "tags": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "probability": {
+                            "type": "number"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/feeds/{slug}/items/{id}/react": {
+      "post": {
+        "summary": "Record reaction / dismissal and update Canopy taste prototypes transactionally",
+        "tags": [
+          "feeds"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "reaction"
+                ],
+                "properties": {
+                  "reaction": {
+                    "anyOf": [
+                      {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "enum": [
+                              "veto"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "dislike"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "nudge"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "like"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "love"
+                            ]
+                          }
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "dismiss"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "clear"
+                        ]
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "slug",
+            "required": true
+          },
+          {
+            "schema": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "feed_slug",
+                    "item_id",
+                    "reaction",
+                    "is_dismissed",
+                    "prototypes_replayed"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "feed_slug": {
+                      "type": "string"
+                    },
+                    "item_id": {
+                      "type": "number"
+                    },
+                    "reaction": {
+                      "anyOf": [
+                        {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "enum": [
+                                "veto"
+                              ]
+                            },
+                            {
+                              "type": "string",
+                              "enum": [
+                                "dislike"
+                              ]
+                            },
+                            {
+                              "type": "string",
+                              "enum": [
+                                "nudge"
+                              ]
+                            },
+                            {
+                              "type": "string",
+                              "enum": [
+                                "like"
+                              ]
+                            },
+                            {
+                              "type": "string",
+                              "enum": [
+                                "love"
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "is_dismissed": {
+                      "type": "boolean"
+                    },
+                    "prototypes_replayed": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/bookmarks": {
+      "get": {
+        "summary": "List saved bookmarks (optionally filtered by folder)",
+        "tags": [
+          "bookmarks"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "query",
+            "name": "folder",
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "item_id",
+                      "folder",
+                      "note",
+                      "created_at",
+                      "entity_type",
+                      "title",
+                      "summary",
+                      "url",
+                      "image_url",
+                      "starts_at",
+                      "location_name",
+                      "price",
+                      "is_free",
+                      "tags",
+                      "attributes"
+                    ],
+                    "properties": {
+                      "item_id": {
+                        "type": "number"
+                      },
+                      "folder": {
+                        "type": "string"
+                      },
+                      "note": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "created_at": {
+                        "type": "string"
+                      },
+                      "entity_type": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "enum": [
+                              "event"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "personal"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "listing"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "media"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "discussion"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "article"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "place"
+                            ]
+                          }
+                        ]
+                      },
+                      "title": {
+                        "type": "string"
+                      },
+                      "summary": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "url": {
+                        "type": "string"
+                      },
+                      "image_url": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "starts_at": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "location_name": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "price": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "is_free": {
+                        "type": "boolean"
+                      },
+                      "tags": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "attributes": {
+                        "type": "object",
+                        "additionalProperties": {}
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Save or update a bookmark",
+        "tags": [
+          "bookmarks"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "item_id"
+                ],
+                "properties": {
+                  "item_id": {
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "folder": {
+                    "minLength": 1,
+                    "maxLength": 64,
+                    "type": "string"
+                  },
+                  "note": {
+                    "anyOf": [
+                      {
+                        "maxLength": 2000,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "item_id",
+                    "folder",
+                    "note"
+                  ],
+                  "properties": {
+                    "item_id": {
+                      "type": "number"
+                    },
+                    "folder": {
+                      "type": "string"
+                    },
+                    "note": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Remove a bookmark by query item_id",
+        "tags": [
+          "bookmarks"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "in": "query",
+            "name": "item_id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "deleted",
+                    "item_id"
+                  ],
+                  "properties": {
+                    "deleted": {
+                      "type": "boolean"
+                    },
+                    "item_id": {
+                      "type": "number"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/bookmarks/{itemId}": {
+      "patch": {
+        "summary": "Update bookmark folder or note",
+        "tags": [
+          "bookmarks"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "folder": {
+                    "minLength": 1,
+                    "maxLength": 64,
+                    "type": "string"
+                  },
+                  "note": {
+                    "anyOf": [
+                      {
+                        "maxLength": 2000,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "in": "path",
+            "name": "itemId",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "item_id",
+                    "folder",
+                    "note"
+                  ],
+                  "properties": {
+                    "item_id": {
+                      "type": "number"
+                    },
+                    "folder": {
+                      "type": "string"
+                    },
+                    "note": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Remove a bookmark",
+        "tags": [
+          "bookmarks"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "in": "path",
+            "name": "itemId",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "deleted",
+                    "item_id"
+                  ],
+                  "properties": {
+                    "deleted": {
+                      "type": "boolean"
+                    },
+                    "item_id": {
+                      "type": "number"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/tags": {
+      "get": {
+        "summary": "List all semantic tags and live item counts",
+        "tags": [
+          "tags"
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "slug",
+                      "name",
+                      "definition",
+                      "has_embedding",
+                      "created_at"
+                    ],
+                    "properties": {
+                      "slug": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "definition": {
+                        "type": "string"
+                      },
+                      "has_embedding": {
+                        "type": "boolean"
+                      },
+                      "item_count": {
+                        "type": "number"
+                      },
+                      "created_at": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Create semantic tag, embed definition, and retroactively backfill matching items",
+        "tags": [
+          "tags"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "name",
+                  "definition"
+                ],
+                "properties": {
+                  "slug": {
+                    "pattern": "^[a-z0-9][a-z0-9-]{1,62}$",
+                    "type": "string"
+                  },
+                  "name": {
+                    "minLength": 1,
+                    "maxLength": 100,
+                    "type": "string"
+                  },
+                  "definition": {
+                    "minLength": 3,
+                    "maxLength": 1000,
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "slug",
+                    "name",
+                    "definition",
+                    "has_embedding",
+                    "created_at"
+                  ],
+                  "properties": {
+                    "slug": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "definition": {
+                      "type": "string"
+                    },
+                    "has_embedding": {
+                      "type": "boolean"
+                    },
+                    "item_count": {
+                      "type": "number"
+                    },
+                    "created_at": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/tags/{slug}": {
+      "delete": {
+        "summary": "Delete tag and array_remove slug across feeds, sources, and items",
+        "tags": [
+          "tags"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "deleted",
+                    "slug"
+                  ],
+                  "properties": {
+                    "deleted": {
+                      "type": "boolean"
+                    },
+                    "slug": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sources": {
+      "get": {
+        "summary": "List all scrape, RSS, and iCal sources (including tombstones)",
+        "tags": [
+          "sources"
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "id",
+                      "name",
+                      "url",
+                      "source_type",
+                      "miniflux_feed_id",
+                      "status",
+                      "is_verified_hub",
+                      "auto_tags",
+                      "timezone_hint",
+                      "region_hint",
+                      "default_lat",
+                      "default_lng",
+                      "reject_reason",
+                      "consecutive_failures",
+                      "empty_polls",
+                      "poll_interval_mins",
+                      "last_polled_at",
+                      "created_at"
+                    ],
+                    "properties": {
+                      "id": {
+                        "type": "number"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "url": {
+                        "type": "string"
+                      },
+                      "source_type": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "enum": [
+                              "scrape"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "rss"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "ical"
+                            ]
+                          }
+                        ]
+                      },
+                      "miniflux_feed_id": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "status": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "enum": [
+                              "active"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "paused"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "rejected"
+                            ]
+                          }
+                        ]
+                      },
+                      "is_verified_hub": {
+                        "type": "boolean"
+                      },
+                      "auto_tags": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "timezone_hint": {
+                        "type": "string"
+                      },
+                      "region_hint": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "default_lat": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "default_lng": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "reject_reason": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "consecutive_failures": {
+                        "type": "number"
+                      },
+                      "empty_polls": {
+                        "type": "number"
+                      },
+                      "poll_interval_mins": {
+                        "type": "number"
+                      },
+                      "last_polled_at": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "created_at": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Register a new scrape, RSS, or iCal source",
+        "tags": [
+          "sources"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "name",
+                  "url"
+                ],
+                "properties": {
+                  "name": {
+                    "minLength": 1,
+                    "maxLength": 140,
+                    "type": "string"
+                  },
+                  "url": {
+                    "minLength": 4,
+                    "type": "string"
+                  },
+                  "source_type": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": [
+                          "scrape"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "rss"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "ical"
+                        ]
+                      }
+                    ]
+                  },
+                  "auto_tags": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "timezone_hint": {
+                    "type": "string"
+                  },
+                  "region_hint": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "default_lat": {
+                    "anyOf": [
+                      {
+                        "minimum": -90,
+                        "maximum": 90,
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "default_lng": {
+                    "anyOf": [
+                      {
+                        "minimum": -180,
+                        "maximum": 180,
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "poll_interval_mins": {
+                    "minimum": 15,
+                    "maximum": 10080,
+                    "type": "integer"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "name",
+                    "url",
+                    "source_type",
+                    "miniflux_feed_id",
+                    "status",
+                    "is_verified_hub",
+                    "auto_tags",
+                    "timezone_hint",
+                    "region_hint",
+                    "default_lat",
+                    "default_lng",
+                    "reject_reason",
+                    "consecutive_failures",
+                    "empty_polls",
+                    "poll_interval_mins",
+                    "last_polled_at",
+                    "created_at"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "number"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "url": {
+                      "type": "string"
+                    },
+                    "source_type": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "scrape"
+                          ]
+                        },
+                        {
+                          "type": "string",
+                          "enum": [
+                            "rss"
+                          ]
+                        },
+                        {
+                          "type": "string",
+                          "enum": [
+                            "ical"
+                          ]
+                        }
+                      ]
+                    },
+                    "miniflux_feed_id": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "status": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "active"
+                          ]
+                        },
+                        {
+                          "type": "string",
+                          "enum": [
+                            "paused"
+                          ]
+                        },
+                        {
+                          "type": "string",
+                          "enum": [
+                            "rejected"
+                          ]
+                        }
+                      ]
+                    },
+                    "is_verified_hub": {
+                      "type": "boolean"
+                    },
+                    "auto_tags": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "timezone_hint": {
+                      "type": "string"
+                    },
+                    "region_hint": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "default_lat": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "default_lng": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "reject_reason": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "consecutive_failures": {
+                      "type": "number"
+                    },
+                    "empty_polls": {
+                      "type": "number"
+                    },
+                    "poll_interval_mins": {
+                      "type": "number"
+                    },
+                    "last_polled_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "created_at": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sources/{id}": {
+      "patch": {
+        "summary": "Update or pause/reject a source (deletes Miniflux feed while keeping tombstone on RSS reject)",
+        "tags": [
+          "sources"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "minLength": 1,
+                    "maxLength": 140,
+                    "type": "string"
+                  },
+                  "status": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": [
+                          "active"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "paused"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "rejected"
+                        ]
+                      }
+                    ]
+                  },
+                  "reject_reason": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "auto_tags": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "timezone_hint": {
+                    "type": "string"
+                  },
+                  "region_hint": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "poll_interval_mins": {
+                    "minimum": 15,
+                    "maximum": 10080,
+                    "type": "integer"
+                  },
+                  "is_verified_hub": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "name",
+                    "url",
+                    "source_type",
+                    "miniflux_feed_id",
+                    "status",
+                    "is_verified_hub",
+                    "auto_tags",
+                    "timezone_hint",
+                    "region_hint",
+                    "default_lat",
+                    "default_lng",
+                    "reject_reason",
+                    "consecutive_failures",
+                    "empty_polls",
+                    "poll_interval_mins",
+                    "last_polled_at",
+                    "created_at"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "number"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "url": {
+                      "type": "string"
+                    },
+                    "source_type": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "scrape"
+                          ]
+                        },
+                        {
+                          "type": "string",
+                          "enum": [
+                            "rss"
+                          ]
+                        },
+                        {
+                          "type": "string",
+                          "enum": [
+                            "ical"
+                          ]
+                        }
+                      ]
+                    },
+                    "miniflux_feed_id": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "status": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "active"
+                          ]
+                        },
+                        {
+                          "type": "string",
+                          "enum": [
+                            "paused"
+                          ]
+                        },
+                        {
+                          "type": "string",
+                          "enum": [
+                            "rejected"
+                          ]
+                        }
+                      ]
+                    },
+                    "is_verified_hub": {
+                      "type": "boolean"
+                    },
+                    "auto_tags": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "timezone_hint": {
+                      "type": "string"
+                    },
+                    "region_hint": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "default_lat": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "default_lng": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "reject_reason": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "consecutive_failures": {
+                      "type": "number"
+                    },
+                    "empty_polls": {
+                      "type": "number"
+                    },
+                    "poll_interval_mins": {
+                      "type": "number"
+                    },
+                    "last_polled_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "created_at": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/poll": {
+      "post": {
+        "summary": "Trigger immediate source poll & Miniflux unread reconciliation",
+        "tags": [
+          "jobs"
+        ],
+        "responses": {
+          "202": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "accepted",
+                    "job",
+                    "message"
+                  ],
+                  "properties": {
+                    "accepted": {
+                      "type": "boolean"
+                    },
+                    "job": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/scout": {
+      "post": {
+        "summary": "Trigger Autonomous Source Scout across active auto_scout feeds",
+        "tags": [
+          "jobs"
+        ],
+        "responses": {
+          "202": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "accepted",
+                    "job",
+                    "message"
+                  ],
+                  "properties": {
+                    "accepted": {
+                      "type": "boolean"
+                    },
+                    "job": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/webhooks/miniflux": {
+      "post": {
+        "summary": "Miniflux new_entries & save_entry webhook guarded by X-Miniflux-Signature HMAC",
+        "tags": [
+          "webhooks"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "type": "object",
+                "properties": {
+                  "event_type": {
+                    "type": "string"
+                  },
+                  "feed": {},
+                  "entries": {
+                    "type": "array",
+                    "items": {}
+                  },
+                  "entry": {}
+                }
+              }
+            }
+          }
+        },
+        "security": [],
+        "responses": {
+          "202": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "accepted",
+                    "job",
+                    "message"
+                  ],
+                  "properties": {
+                    "accepted": {
+                      "type": "boolean"
+                    },
+                    "job": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "security": [
+    {
+      "bearerAuth": []
+    }
+  ]
+}

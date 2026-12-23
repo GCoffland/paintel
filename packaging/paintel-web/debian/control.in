@@ -1,0 +1,13 @@
+Package: paintel-web
+Version: @DEB_VERSION@
+Section: web
+Priority: optional
+Architecture: @DEB_ARCH@
+Depends: nodejs (>= 20.0.0), ca-certificates, adduser
+Installed-Size: @INSTALLED_SIZE@
+Maintainer: paintel maintainers <noreply@users.noreply.github.com>
+Homepage: https://github.com/GCoffland/paintel
+Description: Stateless Web UI Frontend for paintel Standing-Query Engine
+ Dark-mode responsive SvelteKit adapter-node frontend for paintel,
+ proxying authenticated REST calls server-side to paintel-api with
+ zero PostgreSQL credentials.

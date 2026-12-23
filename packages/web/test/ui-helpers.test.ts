@@ -1,0 +1,287 @@
+import { describe, it, expect } from 'vitest';
+import {
+  partitionDisplayAttributes,
+  computePriceDropDisplay,
+  bucketOccurrencesByDateKey,
+  shouldRenderItemSummary,
+  safeTrim,
+  parseOptionalNumber,
+  buildUpsertFeedPayload,
+  filterAvailableTags,
+  ENTITY_TYPE_METADATA,
+  countActiveAdvancedFilters,
+  probabilityToPercent,
+  percentToProbability,
+} from '../src/lib/ui-helpers.js';
+
+describe('paintel-web Card & Calendar Pure UI Helpers', () => {
+  it('partitions user-visible scalar attributes into visible (first 3) and overflow (+N more), hiding internal system keys', () => {
+    const res = partitionDisplayAttributes(
+      {
+        exdates: ['2026-06-10T00:00:00Z'],
+        alternate_urls: ['https://x.com/1'],
+        previous_price: 500,
+        approx_location: true,
+        category: 'hardware',
+        condition: 'like new',
+        seller_type: 'private',
+        year: 2024,
+        make: 'Lenovo',
+      },
+      3
+    );
+
+    expect(res.visible).toEqual([
+      { key: 'category', label: 'category', value: 'hardware' },
+      { key: 'condition', label: 'condition', value: 'like new' },
+      { key: 'seller_type', label: 'seller type', value: 'private' },
+    ]);
+    expect(res.overflow).toEqual([
+      { key: 'year', label: 'year', value: '2024' },
+      { key: 'make', label: 'make', value: 'Lenovo' },
+    ]);
+  });
+
+  it('computes previous_price strikethrough and percentage drop when previous_price > price', () => {
+    expect(computePriceDropDisplay(425, false, { previous_price: 500 })).toEqual({
+      currentText: '$425',
+      previousText: '$500',
+      dropPercent: 15,
+    });
+    expect(computePriceDropDisplay(0, true, {})).toEqual({
+      currentText: 'Free',
+      previousText: null,
+      dropPercent: null,
+    });
+    expect(computePriceDropDisplay(null, false, {})).toEqual({
+      currentText: null,
+      previousText: null,
+      dropPercent: null,
+    });
+  });
+
+  it('enforces zero summary rendering on media cards', () => {
+    expect(shouldRenderItemSummary('media', 'Some accidental text')).toBe(false);
+    expect(shouldRenderItemSummary('article', 'Real summary')).toBe(true);
+    expect(shouldRenderItemSummary('article', null)).toBe(false);
+  });
+
+  it('buckets server-expanded occurrences by YYYY-MM-DD local date key without duplicating RRULE logic', () => {
+    const map = bucketOccurrencesByDateKey([
+      {
+        item_id: 1,
+        title: 'Tuesday Synth',
+        summary: null,
+        url: 'https://a.example',
+        image_url: null,
+        occurrence_start: '2026-07-08T02:00:00.000Z', // 2026-07-07 19:00 PDT in America/Los_Angeles
+        occurrence_end: '2026-07-08T05:00:00.000Z',
+        is_all_day: false,
+        is_recurring: true,
+        timezone: 'America/Los_Angeles',
+        location_name: 'Metro Hall',
+        is_remote: false,
+        price: null,
+        is_free: true,
+        tags: [],
+        reaction: null,
+        is_bookmarked: false,
+      },
+    ]);
+    expect(map.get('2026-07-07')).toHaveLength(1);
+  });
+
+  it('safely trims and parses non-string runtime values (number, null, undefined, objects, arrays, Promises) without throwing .trim is not a function', () => {
+    expect(safeTrim('  hello  ')).toBe('hello');
+    expect(safeTrim(200)).toBe('200');
+    expect(safeTrim(0)).toBe('0');
+    expect(safeTrim(null)).toBe('');
+    expect(safeTrim(undefined)).toBe('');
+    expect(safeTrim(['a', 'b'])).toBe('');
+    expect(safeTrim({ foo: 'bar' })).toBe('');
+    expect(safeTrim(Promise.resolve('nope'))).toBe('');
+
+    expect(parseOptionalNumber(200)).toBe(200);
+    expect(parseOptionalNumber(0)).toBe(0);
+    expect(parseOptionalNumber(' 21.5 ')).toBe(21.5);
+    expect(parseOptionalNumber('')).toBeNull();
+    expect(parseOptionalNumber('   ')).toBeNull();
+    expect(parseOptionalNumber(null)).toBeNull();
+    expect(parseOptionalNumber(undefined)).toBeNull();
+    expect(parseOptionalNumber(Number.NaN)).toBeNull();
+  });
+
+  it('builds Create Standing-Query Feed payload cleanly with numeric Svelte <input type="number"> bindings and defaults radius_miles to 20 when Center City is provided', () => {
+    // Exact reproduction of reported Create Feed failure:
+    // Name="Local Events", Seed topics filled, Exclude Tags=[nsfw, online-only, politics, women-only],
+    // Center City="Edmonds, Washington, USA", Radius left blank (null / ''), Max Price=200 (number!), Max Age=21 (number!)
+    const payload = buildUpsertFeedPayload({
+      name: '  Local Events  ',
+      slug: null,
+      allowedTypes: ['event', 'place'],
+      seedTopicsText: 'live music, makerspace, board games',
+      requireAllTags: [],
+      requireAnyTags: [],
+      excludeTags: ['nsfw', 'online-only', 'politics', 'women-only'],
+      requireAnyKwText: '',
+      requireAllKwText: null,
+      excludeKwText: undefined,
+      centerName: 'Edmonds, Washington, USA',
+      centerLat: null,
+      centerLng: undefined,
+      radiusMiles: null, // Svelte clears <input type="number"> to null or leaves ''
+      includeRemote: true,
+      onlyFree: false,
+      maxPrice: 200, // Svelte <input type="number"> binds runtime number 200!
+      allowUnpriced: true,
+      maxAgeDays: 21, // Svelte <input type="number"> binds runtime number 21!
+      customRules: [
+        { prompt: '  Family welcoming  ', mode: 'strict' },
+        { prompt: null as unknown as string, mode: 'permissive' },
+      ],
+      autoScout: true,
+      pushNotify: false,
+      pushMinProb: 0.7,
+    });
+
+    expect(payload.slug).toBeUndefined();
+    expect(payload.name).toBe('Local Events');
+    expect(payload.allowed_types).toEqual(['event', 'place']);
+    expect(payload.seed_topics).toEqual(['live music', 'makerspace', 'board games']);
+    expect(payload.exclude_tags).toEqual(['nsfw', 'online-only', 'politics', 'women-only']);
+    expect(payload.center_name).toBe('Edmonds, Washington, USA');
+    expect(payload.radius_miles).toBe(20); // defaulted because center_name is non-empty!
+    expect(payload.max_price).toBe(200);
+    expect(payload.max_age_days).toBe(21);
+    expect(payload.custom_rules).toEqual([{ prompt: 'Family welcoming', mode: 'strict' }]);
+
+    // When Center City is blank and Radius is blank, radius_miles remains null
+    const noCenterPayload = buildUpsertFeedPayload({
+      name: 'Global Articles',
+      slug: '',
+      allowedTypes: [],
+      seedTopicsText: '',
+      requireAllTags: [],
+      requireAnyTags: [],
+      excludeTags: ['nsfw'],
+      requireAnyKwText: '',
+      requireAllKwText: '',
+      excludeKwText: '',
+      centerName: '   ',
+      centerLat: '',
+      centerLng: '',
+      radiusMiles: '',
+      includeRemote: true,
+      onlyFree: false,
+      maxPrice: '',
+      allowUnpriced: true,
+      maxAgeDays: '',
+      customRules: [],
+      autoScout: true,
+      pushNotify: false,
+      pushMinProb: '0.75',
+    });
+    expect(noCenterPayload.center_name).toBeNull();
+    expect(noCenterPayload.radius_miles).toBeNull();
+    expect(noCenterPayload.max_price).toBeNull();
+    expect(noCenterPayload.max_age_days).toBeNull();
+    expect(noCenterPayload.allowed_types).toHaveLength(7);
+  });
+
+  it('filters unselected tags for TagMultiSelect by #slug, name, and definition', () => {
+    const sampleTags = [
+      { slug: 'nsfw', name: 'NSFW / Adult', definition: 'Explicit adult content', created_at: '' },
+      { slug: 'online-only', name: 'Online Only', definition: 'Virtual stream or webinar', created_at: '' },
+      { slug: 'board-games', name: 'Board Games', definition: 'Tabletop RPGs and card nights', created_at: '' },
+      { slug: 'live-music', name: 'Live Music', definition: 'Concerts, gigs, and DJ sets', created_at: '' },
+    ];
+
+    // Excludes already-selected slugs
+    const unselected = filterAvailableTags(sampleTags, ['nsfw', 'online-only'], '');
+    expect(unselected.map((t) => t.slug)).toEqual(['board-games', 'live-music']);
+
+    // Supports leading '#' in search query and matches slug/name case-insensitively
+    expect(filterAvailableTags(sampleTags, ['nsfw'], '#ONLINE').map((t) => t.slug)).toEqual([
+      'online-only',
+    ]);
+    expect(filterAvailableTags(sampleTags, [], 'tabletop').map((t) => t.slug)).toEqual([
+      'board-games',
+    ]);
+  });
+
+  it('provides plain-English hover descriptions for all 7 post types', () => {
+    expect(Object.keys(ENTITY_TYPE_METADATA)).toEqual([
+      'event',
+      'personal',
+      'listing',
+      'media',
+      'discussion',
+      'article',
+      'place',
+    ]);
+    expect(ENTITY_TYPE_METADATA.listing.description.toLowerCase()).toContain('sale');
+    expect(ENTITY_TYPE_METADATA.personal.description.toLowerCase()).toContain('friends');
+    expect(ENTITY_TYPE_METADATA.media.description.toLowerCase()).toContain('memes');
+  });
+
+  it('counts non-default active settings in Advanced Filters & Rules accurately for badge and auto-expand', () => {
+    // Brand-new feed defaults -> 0 active advanced filters
+    const defaults = countActiveAdvancedFilters({
+      isCreateMode: true,
+      slug: '',
+      requireAnyTags: [],
+      requireAllTags: [],
+      requireAnyKwText: '',
+      requireAllKwText: '',
+      excludeKwText: '',
+      maxPrice: '',
+      onlyFree: false,
+      allowUnpriced: true,
+      maxAgeDays: 21,
+      autoScout: true,
+      pushNotify: false,
+      customRules: [],
+    });
+    expect(defaults.count).toBe(0);
+    expect(defaults.summaries).toEqual([]);
+
+    // Edited feed with Max Price=200, Block Words="crypto", Push Alerts=true, and 1 Custom AI Rule -> 4 active
+    const customized = countActiveAdvancedFilters({
+      isCreateMode: false,
+      slug: 'local-events', // existing feed slug is NOT counted as custom in edit mode
+      requireAnyTags: [],
+      requireAllTags: [],
+      requireAnyKwText: '',
+      requireAllKwText: '',
+      excludeKwText: 'crypto, webinar',
+      maxPrice: 200,
+      onlyFree: false,
+      allowUnpriced: true,
+      maxAgeDays: 21,
+      autoScout: true,
+      pushNotify: true,
+      customRules: [
+        { prompt: 'Beginner friendly', mode: 'strict' },
+        { prompt: '   ', mode: 'permissive' }, // blank draft rule ignored
+      ],
+    });
+    expect(customized.count).toBe(4);
+    expect(customized.summaries).toEqual([
+      'Block words',
+      'Max $200',
+      'Push alerts',
+      '1 AI rule',
+    ]);
+  });
+
+  it('converts push notification probability (0..1) to user-friendly match percentage (5..99%) and back', () => {
+    expect(probabilityToPercent(0.7)).toBe(70);
+    expect(probabilityToPercent(0.85)).toBe(85);
+    expect(probabilityToPercent(null)).toBe(70);
+    expect(percentToProbability(70)).toBe(0.7);
+    expect(percentToProbability('85')).toBe(0.85);
+    expect(percentToProbability(150)).toBe(0.99);
+    expect(percentToProbability(1)).toBe(0.05);
+    expect(percentToProbability('')).toBe(0.7);
+  });
+});

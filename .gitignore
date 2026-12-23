@@ -1,0 +1,38 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+packages/*/dist/
+build/
+.svelte-kit/
+packages/web/.svelte-kit/
+dist-deb/
+build-tmp/
+coverage/
+.cache/
+*.tsbuildinfo
+
+# Archives & compiled packages
+*.tgz
+*.deb
+
+# Local databases
+*.db
+*.sqlite
+*.sqlite3
+*.sqlite*
+
+# Environment secrets & credentials (keep explicit templates)
+.env
+.env*
+*.env.local
+!.env.example
+!**/.env.example
+!packaging/*/*.env
+
+# Private keys & signing artifacts
+*.pem
+*.key
+*.p12
+*.pfx
+*.asc
+*secret*.gpg

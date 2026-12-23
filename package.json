@@ -1,0 +1,33 @@
+{
+  "name": "paintel",
+  "version": "0.1.1",
+  "private": true,
+  "type": "module",
+  "description": "Personal World-Model & Standing-Query Engine",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "workspaces": [
+    "packages/shared",
+    "packages/api",
+    "packages/web"
+  ],
+  "scripts": {
+    "build": "npm run build -w @paintel/shared && npm run build -w @paintel/api && npm run generate:openapi && npm run build -w @paintel/web",
+    "build:shared": "npm run build -w @paintel/shared",
+    "build:api": "npm run build -w @paintel/shared && npm run build -w @paintel/api",
+    "build:web": "npm run build -w @paintel/web",
+    "generate:openapi": "node packages/api/dist/export-openapi.js && npx openapi-typescript packages/api/openapi.json -o packages/web/src/lib/api/openapi-types.ts",
+    "typecheck": "npm run build -w @paintel/shared && npm run typecheck -w @paintel/shared && npm run typecheck -w @paintel/api && npm run typecheck -w @paintel/web",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "build:deb": "bash scripts/build-deb.sh"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.0",
+    "openapi-typescript": "^7.6.1",
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.5"
+  }
+}

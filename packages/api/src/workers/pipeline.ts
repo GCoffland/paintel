@@ -1,0 +1,1865 @@
+import { createHash } from 'node:crypto';
+import {
+  atomicRatchetMerge,
+  canOneHopEnrich,
+  canonicalizeUrl,
+  clampAndNormalizeSchedule,
+  computeExpiresAt,
+  computeItemContentHash,
+  enforceAttributeKeyCap,
+  formatFeedSeedEmbedInput,
+  formatItemEmbedInput,
+  formatTagEmbedInput,
+  hashUrl,
+  isRedditHost,
+  mintHubItemUrl,
+  normalizeIanaTimezone,
+  toPgHalfvecLiteral,
+  type CustomRule,
+  type EntityType,
+  type ItemAttributes,
+  type ItemRecordShape,
+} from '@paintel/shared';
+import type { ApiConfig } from '../config.js';
+import { logPipelineEvent, type DbPoolLike } from '../db/pool.js';
+import { ssrfSafeFetch, ssrfSafeFetchImage } from '../security/ssrf-guard.js';
+import {
+  FirecrawlClient,
+  MinifluxClient,
+  NtfyClient,
+  SearxngClient,
+  type MinifluxEntry,
+} from '../services/external-clients.js';
+import {
+  compileFeedStreamSql,
+  type FeedRowForQuery,
+  type SqlPrototypeParam,
+} from '../services/feed-sql.js';
+import { parseIcsCalendarText } from '../services/ical-parser.js';
+import { computeImageDHash, isDedupEligibleDHash } from '../services/image-dhash.js';
+import { NominatimGeocoder } from '../services/nominatim.js';
+import {
+  OllamaService,
+  kvArrayToAttributes,
+  type ExtractedRawItem,
+} from '../services/ollama.js';
+import {
+  classifySeenUrlState,
+  compileNaturalScoutPhrases,
+  computeRssFingerprint,
+  discoverAlternateFeedUrl,
+} from './pipeline-helpers.js';
+
+export interface SourceRow {
+  id: number;
+  name: string;
+  url: string;
+  source_type: 'scrape' | 'rss' | 'ical';
+  miniflux_feed_id: number | null;
+  status: 'active' | 'paused' | 'rejected';
+  is_verified_hub: boolean;
+  auto_tags: string[];
+  timezone_hint: string;
+  region_hint: string | null;
+  default_lat: number | null;
+  default_lng: number | null;
+  last_markdown_hash: string | null;
+  consecutive_failures: number;
+  empty_polls: number;
+  poll_interval_mins: number;
+}
+
+interface CandidatePrePersist {
+  item: ItemRecordShape;
+  urlHash: string;
+  isStub: boolean;
+  rssFingerprint?: string | null;
+}
+
+export class PipelineEngine {
+  public readonly ollama: OllamaService;
+  public readonly firecrawl: FirecrawlClient;
+  public readonly miniflux: MinifluxClient;
+  public readonly searxng: SearxngClient;
+  public readonly ntfy: NtfyClient;
+  public readonly geocoder: NominatimGeocoder;
+  private activeJobsCount = 0;
+
+  constructor(
+    public readonly pool: DbPoolLike,
+    public readonly config: ApiConfig
+  ) {
+    this.ollama = new OllamaService(config);
+    this.firecrawl = new FirecrawlClient(config);
+    this.miniflux = new MinifluxClient(config);
+    this.searxng = new SearxngClient(config);
+    this.ntfy = new NtfyClient(config);
+    this.geocoder = new NominatimGeocoder(pool, config);
+  }
+
+  public getActiveJobsCount(): number {
+    return this.activeJobsCount;
+  }
+
+  private async trackJob<T>(fn: () => Promise<T>): Promise<T> {
+    this.activeJobsCount++;
+    try {
+      return await fn();
+    } finally {
+      this.activeJobsCount = Math.max(0, this.activeJobsCount - 1);
+    }
+  }
+
+  private async loadAllowedTags(): Promise<Array<{ slug: string; definition: string }>> {
+    const res = await this.pool.query<{ slug: string; definition: string }>(
+      `SELECT slug, definition FROM tags ORDER BY slug ASC`
+    );
+    return res.rows;
+  }
+
+  private buildCandidateFromExtracted(
+    raw: ExtractedRawItem,
+    source: SourceRow,
+    publishedAtIso: string,
+    rawTextFallback: string | null,
+    isLeafEnriched: boolean,
+    rssFingerprint?: string | null
+  ): CandidatePrePersist | null {
+    const title = typeof raw.title === 'string' ? raw.title.trim() : String(raw.title ?? '').trim();
+    if (!title) return null;
+
+    const sched = clampAndNormalizeSchedule({
+      entityType: raw.entity_type,
+      startsAtRaw: raw.starts_at,
+      endsAtRaw: raw.ends_at,
+      isAllDay: raw.is_all_day,
+      timezoneHint: source.timezone_hint,
+      rruleRaw: raw.rrule,
+      rruleUntilRaw: raw.rrule_until,
+    });
+
+    const minted = mintHubItemUrl({
+      itemUrl: raw.url || source.url,
+      sourceUrl: source.url,
+      entityType: raw.entity_type,
+      title,
+      startsAt: sched.starts_at,
+      endsAt: sched.ends_at,
+      rrule: sched.rrule,
+      rruleUntil: sched.rrule_until,
+      timezone: sched.timezone,
+      timezoneHint: source.timezone_hint,
+    });
+
+    const imageCanon = raw.image_url ? canonicalizeUrl(raw.image_url, source.url) : null;
+    const rawAttrs = kvArrayToAttributes(raw.attributes);
+    const cappedAttrs = enforceAttributeKeyCap(raw.entity_type, rawAttrs, 8);
+    const tags = Array.from(
+      new Set([...(source.auto_tags ?? []), ...(raw.tags ?? [])].filter(Boolean))
+    ).sort();
+
+    const price =
+      raw.price !== null && raw.price !== undefined && Number.isFinite(raw.price) && raw.price >= 0
+        ? Number(raw.price)
+        : null;
+    const isFree = price === 0 ? true : Boolean(raw.is_free && price === null);
+
+    const base: Omit<ItemRecordShape, 'content_hash'> = {
+      url: minted.url,
+      entity_type: raw.entity_type,
+      title,
+      summary:
+        raw.entity_type === 'media'
+          ? null
+          : typeof raw.summary === 'string'
+            ? raw.summary.trim() || null
+            : null,
+      image_url: imageCanon,
+      published_at: publishedAtIso,
+      starts_at: minted.startsAt,
+      ends_at: minted.endsAt,
+      is_all_day: minted.startsAt ? sched.is_all_day : false,
+      timezone: sched.timezone,
+      rrule: minted.rrule,
+      rrule_until: minted.rruleUntil,
+      location_name: typeof raw.location_name === 'string' ? raw.location_name.trim() || null : null,
+      location_address: typeof raw.location_address === 'string' ? raw.location_address.trim() || null : null,
+      is_remote: Boolean(raw.is_remote),
+      price,
+      is_free: isFree,
+      tags,
+      attributes: cappedAttrs,
+      raw_text: rawTextFallback,
+      is_leaf_enriched: isLeafEnriched,
+    };
+
+    const item: ItemRecordShape = {
+      ...base,
+      content_hash: computeItemContentHash(base),
+    };
+
+    return {
+      item,
+      urlHash: hashUrl(item.url),
+      isStub: Boolean(raw.is_stub),
+      rssFingerprint: rssFingerprint ?? null,
+    };
+  }
+
+  /**
+   * Core ingestion pipeline implementing:
+   * - Single-Join 3-State Anti-Zombie Lookup
+   * - one_hop leaf enrichment (<= 10/poll, excluding #item- and Reddit) + Flyer/Meme Vision OCR
+   * - Pre-embed Atomic Ratchet Merge & content_hash short-circuit
+   * - Nominatim geocache/mutex geocoding
+   * - sharp 64-bit dHash & HNSW <~> meme dedup (dist <= 4 when popcount 5..59)
+   * - Configured 1024-dim Ollama item embedding
+   * - Cross-source duplicate event merge (starts_at +- 1h + 250m, or 1500m & <=> < 0.08 if approx_location)
+   * - seen_urls.canonical_item_id linking on every insert & alias
+   */
+  async processCandidateItems(
+    source: SourceRow,
+    candidates: CandidatePrePersist[],
+    allowedTags: Array<{ slug: string; definition: string }>
+  ): Promise<number> {
+    if (candidates.length === 0) return 0;
+
+    // Deduplicate candidates within batch by urlHash
+    const byHash = new Map<string, CandidatePrePersist>();
+    for (const c of candidates) {
+      const prev = byHash.get(c.urlHash);
+      if (!prev) {
+        byHash.set(c.urlHash, c);
+      } else {
+        byHash.set(c.urlHash, {
+          ...c,
+          item: atomicRatchetMerge(prev.item, c.item),
+          isStub: prev.isStub && c.isStub,
+        });
+      }
+    }
+    const uniqueCandidates = Array.from(byHash.values());
+    const hashes = uniqueCandidates.map((c) => c.urlHash);
+
+    // Single-Join 3-State Lookup
+    const lookupRes = await this.pool.query<Record<string, any>>(
+      `SELECT
+         su.url_hash AS su_hash,
+         su.rss_fingerprint,
+         i.id AS item_id,
+         i.url AS item_url,
+         i.url_hash AS item_url_hash,
+         i.entity_type,
+         i.title,
+         i.summary,
+         i.image_url,
+         i.published_at,
+         i.starts_at,
+         i.ends_at,
+         i.is_all_day,
+         i.timezone,
+         i.rrule,
+         i.rrule_until,
+         i.expires_at,
+         i.location_name,
+         i.location_address,
+         i.is_remote,
+         i.price,
+         i.is_free,
+         i.tags,
+         i.attributes,
+         i.raw_text,
+         i.is_leaf_enriched,
+         i.content_hash
+       FROM seen_urls su
+       LEFT JOIN items i ON i.id = su.canonical_item_id
+       WHERE su.url_hash = ANY($1::text[])`,
+      [hashes]
+    );
+
+    const existingMap = new Map<string, Record<string, any>>();
+    for (const row of lookupRes.rows) {
+      existingMap.set(row.su_hash, row);
+    }
+
+    let oneHopCount = 0;
+    let persistedCount = 0;
+    const nowMs = Date.now();
+
+    for (const cand of uniqueCandidates) {
+      const row = existingMap.get(cand.urlHash);
+
+      if (row) {
+        const verdict = classifySeenUrlState(
+          {
+            su_hash: row.su_hash,
+            item_id: row.item_id,
+            item_url_hash: row.item_url_hash,
+            expires_at: row.expires_at ? new Date(row.expires_at).toISOString() : null,
+            rrule: row.rrule,
+            rrule_until: row.rrule_until ? new Date(row.rrule_until).toISOString() : null,
+            status: row.attributes?.status ?? null,
+          },
+          nowMs
+        );
+
+        // State 3 (Zombie) -> bump seen_urls.last_seen_at and drop immediately
+        if (verdict === 'zombie') {
+          await this.pool.query(
+            `UPDATE seen_urls SET last_seen_at = NOW() WHERE url_hash = $1`,
+            [cand.urlHash]
+          );
+          continue;
+        }
+
+        // State 2 (Alias Hit) -> bump seen_urls.last_seen_at and canonical items.last_seen_at (+ unbounded rrule lease)
+        if (verdict === 'alias') {
+          await this.pool.query(
+            `UPDATE seen_urls SET last_seen_at = NOW() WHERE url_hash = $1`,
+            [cand.urlHash]
+          );
+          await this.pool.query(
+            `UPDATE items
+             SET last_seen_at = NOW(),
+                 expires_at = CASE
+                   WHEN entity_type = 'event' AND rrule IS NOT NULL AND rrule_until IS NULL
+                   THEN NOW() + INTERVAL '35 days'
+                   ELSE expires_at
+                 END
+             WHERE id = $1`,
+            [row.item_id]
+          );
+          continue;
+        }
+
+        // Pre-LLM/Pre-Ratchet RSS Fingerprint check when not needing one_hop
+        if (
+          cand.rssFingerprint &&
+          row.rss_fingerprint &&
+          cand.rssFingerprint === row.rss_fingerprint &&
+          !canOneHopEnrich({
+            isStub: cand.isStub,
+            existingIsLeafEnriched: Boolean(row.is_leaf_enriched),
+            itemUrl: cand.item.url,
+            sourceUrl: source.url,
+          })
+        ) {
+          await this.pool.query(
+            `UPDATE seen_urls SET last_seen_at = NOW() WHERE url_hash = $1`,
+            [cand.urlHash]
+          );
+          await this.pool.query(
+            `UPDATE items SET last_seen_at = NOW() WHERE id = $1`,
+            [row.item_id]
+          );
+          continue;
+        }
+      }
+
+      const existingItem: ItemRecordShape | null = row?.item_id
+        ? {
+            url: row.item_url,
+            entity_type: row.entity_type,
+            title: row.title,
+            summary: row.summary,
+            image_url: row.image_url,
+            published_at: new Date(row.published_at).toISOString(),
+            starts_at: row.starts_at ? new Date(row.starts_at).toISOString() : null,
+            ends_at: row.ends_at ? new Date(row.ends_at).toISOString() : null,
+            is_all_day: Boolean(row.is_all_day),
+            timezone: row.timezone,
+            rrule: row.rrule,
+            rrule_until: row.rrule_until ? new Date(row.rrule_until).toISOString() : null,
+            location_name: row.location_name,
+            location_address: row.location_address,
+            is_remote: Boolean(row.is_remote),
+            price: row.price !== null && row.price !== undefined ? Number(row.price) : null,
+            is_free: Boolean(row.is_free),
+            tags: Array.isArray(row.tags) ? row.tags : [],
+            attributes: row.attributes ?? {},
+            raw_text: row.raw_text,
+            is_leaf_enriched: Boolean(row.is_leaf_enriched),
+            content_hash: row.content_hash,
+          }
+        : null;
+
+      let workingItem = cand.item;
+
+      // one_hop Leaf Scrape Eligibility (<= 10 / poll, never #item-, never *.reddit.com / redd.it)
+      const eligibleOneHop =
+        oneHopCount < 10 &&
+        canOneHopEnrich({
+          isStub: cand.isStub,
+          existingIsLeafEnriched: existingItem?.is_leaf_enriched ?? false,
+          itemUrl: workingItem.url,
+          sourceUrl: source.url,
+        });
+
+      if (eligibleOneHop) {
+        oneHopCount++;
+        const leafStart = Date.now();
+        try {
+          const leafScrape = await this.firecrawl.scrape(workingItem.url);
+          if (leafScrape.ok && leafScrape.markdown.trim().length > 0) {
+            const leafExtract = await this.ollama.extractFromMarkdown({
+              sourceUrl: workingItem.url,
+              sourceName: source.name,
+              timezoneHint: source.timezone_hint,
+              regionHint: source.region_hint,
+              markdown: leafScrape.markdown,
+              allowedTags,
+              isLeafScrape: true,
+            });
+            if (leafExtract.items.length > 0) {
+              const leafBuilt = this.buildCandidateFromExtracted(
+                { ...leafExtract.items[0], url: workingItem.url },
+                source,
+                workingItem.published_at,
+                leafScrape.markdown.slice(0, 12_000),
+                true
+              );
+              if (leafBuilt) {
+                workingItem = atomicRatchetMerge(workingItem, leafBuilt.item);
+              }
+            } else {
+              workingItem = {
+                ...workingItem,
+                raw_text: leafScrape.markdown.slice(0, 12_000),
+                is_leaf_enriched: true,
+              };
+              workingItem.content_hash = computeItemContentHash(workingItem);
+            }
+          }
+          await logPipelineEvent(this.pool, {
+            stage: 'one_hop',
+            level: 'info',
+            source_id: source.id,
+            items_in: 1,
+            items_out: 1,
+            duration_ms: Date.now() - leafStart,
+            message: `Enriched 1-hop leaf ${workingItem.url}`,
+          });
+        } catch (err) {
+          await logPipelineEvent(this.pool, {
+            stage: 'one_hop',
+            level: 'warn',
+            source_id: source.id,
+            items_in: 1,
+            items_out: 0,
+            duration_ms: Date.now() - leafStart,
+            message: `1-hop scrape failed: ${(err as Error).message}`,
+          });
+        }
+      }
+
+      // Image fetch for dHash + Flyer/Meme Vision OCR (8 MB cap, 10s timeout, raster MIME whitelist)
+      let imageDhashBits: string | null = null;
+      let imageDedupEligible = false;
+      if (
+        workingItem.image_url &&
+        (workingItem.entity_type === 'media' || (!workingItem.summary && !workingItem.is_leaf_enriched))
+      ) {
+        try {
+          const imgRes = await ssrfSafeFetchImage(workingItem.image_url);
+          const dhash = await computeImageDHash(imgRes.body);
+          imageDhashBits = dhash.bits;
+          imageDedupEligible = isDedupEligibleDHash(dhash);
+
+          // Meme BIT(64) dHash HNSW <~> Dedup BEFORE running expensive Vision OCR / embedding!
+          if (workingItem.entity_type === 'media' && imageDedupEligible && !existingItem) {
+            const dupMedia = await this.pool.query<{ id: number; dist: number }>(
+              `SELECT id, (image_dhash <~> $1::bit(64)) AS dist
+               FROM items
+               WHERE entity_type = 'media' AND image_dhash IS NOT NULL
+               ORDER BY image_dhash <~> $1::bit(64)
+               LIMIT 1`,
+              [imageDhashBits]
+            );
+            if (dupMedia.rows.length > 0 && Number(dupMedia.rows[0].dist) <= 4) {
+              const canonId = dupMedia.rows[0].id;
+              await this.pool.query(
+                `INSERT INTO seen_urls (url_hash, url, canonical_item_id, rss_fingerprint, last_seen_at)
+                 VALUES ($1, $2, $3, $4, NOW())
+                 ON CONFLICT (url_hash) DO UPDATE
+                   SET canonical_item_id = EXCLUDED.canonical_item_id,
+                       last_seen_at = NOW()`,
+                [cand.urlHash, workingItem.url, canonId, cand.rssFingerprint ?? null]
+              );
+              continue;
+            }
+          }
+
+          // Vision OCR for memes lacking vibe or flyer stubs
+          if (
+            (workingItem.entity_type === 'media' && !workingItem.attributes.vibe) ||
+            (workingItem.entity_type === 'event' && !workingItem.starts_at)
+          ) {
+            const ocr = await this.ollama.extractFromVisionImage({
+              imageBase64: imgRes.body.toString('base64'),
+              sourceUrl: workingItem.url,
+              titleHint: workingItem.title,
+              timezoneHint: source.timezone_hint,
+              allowedTags,
+            });
+            if (ocr.items.length > 0) {
+              const ocrBuilt = this.buildCandidateFromExtracted(
+                { ...ocr.items[0], url: workingItem.url, image_url: workingItem.image_url },
+                source,
+                workingItem.published_at,
+                workingItem.raw_text,
+                true
+              );
+              if (ocrBuilt) {
+                workingItem = atomicRatchetMerge(workingItem, ocrBuilt.item);
+              }
+            }
+          }
+        } catch {
+          // Fail open if remote image CDN blocks or times out
+        }
+      }
+
+      // Pre-Embed Atomic Ratchet Merge & content_hash short-circuit
+      const merged = existingItem
+        ? atomicRatchetMerge(existingItem, workingItem)
+        : workingItem;
+
+      if (existingItem && merged.content_hash === existingItem.content_hash) {
+        // Content unchanged -> renew lease & merge any newly discovered tags without re-geocoding/re-embedding
+        await this.pool.query(
+          `UPDATE items
+           SET tags = $2::text[],
+               last_seen_at = NOW(),
+               expires_at = CASE
+                 WHEN entity_type = 'event' AND rrule IS NOT NULL AND rrule_until IS NULL
+                 THEN NOW() + INTERVAL '35 days'
+                 ELSE expires_at
+               END
+           WHERE id = $1`,
+          [row!.item_id, merged.tags]
+        );
+        await this.pool.query(
+          `UPDATE seen_urls
+           SET rss_fingerprint = COALESCE($2, rss_fingerprint),
+               last_seen_at = NOW()
+           WHERE url_hash = $1`,
+          [cand.urlHash, cand.rssFingerprint ?? null]
+        );
+        continue;
+      }
+
+      // Nominatim Geocoding (1 req / 2s mutex + geocache)
+      let coordsWkt: string | null = null;
+      if (!merged.is_remote || merged.location_address || merged.location_name) {
+        const geo = await this.geocoder.geocode({
+          locationAddress: merged.location_address,
+          locationName: merged.location_name,
+          regionHint: source.region_hint,
+          defaultLat: source.default_lat,
+          defaultLng: source.default_lng,
+        });
+        if (geo.lat !== null && geo.lng !== null) {
+          coordsWkt = `POINT(${geo.lng} ${geo.lat})`;
+          if (geo.approxLocation) {
+            merged.attributes = { ...merged.attributes, approx_location: true };
+          } else {
+            delete merged.attributes.approx_location;
+          }
+          merged.content_hash = computeItemContentHash(merged);
+        }
+      }
+
+      // Item Embedding (NO Instruct: prefix!)
+      let embeddingLiteral: string | null = null;
+      try {
+        const embedText = formatItemEmbedInput(merged);
+        const [vec] = await this.ollama.embedBatch([embedText]);
+        embeddingLiteral = toPgHalfvecLiteral(vec);
+      } catch (err) {
+        await logPipelineEvent(this.pool, {
+          stage: 'embed',
+          level: 'warn',
+          source_id: source.id,
+          items_in: 1,
+          items_out: 0,
+          message: `Item embed deferred to hourly self-healer: ${(err as Error).message}`,
+        });
+      }
+
+      // Cross-Source Duplicate Event Merge (starts_at +- 1h + 250m, or 1500m & <=> < 0.08 if approx_location)
+      if (
+        !existingItem &&
+        merged.entity_type === 'event' &&
+        merged.starts_at !== null &&
+        coordsWkt !== null
+      ) {
+        const isApprox = Boolean(merged.attributes.approx_location);
+        const crossMatch = await this.pool.query<Record<string, any>>(
+          `SELECT *
+           FROM items i
+           WHERE i.entity_type = 'event'
+             AND i.url_hash != $1
+             AND (i.expires_at IS NULL OR i.expires_at > NOW())
+             AND i.starts_at BETWEEN ($2::timestamptz - INTERVAL '1 hour') AND ($2::timestamptz + INTERVAL '1 hour')
+             AND i.location_coords IS NOT NULL
+             AND (
+               (
+                 NOT $3::boolean
+                 AND NOT COALESCE((i.attributes->>'approx_location')::boolean, FALSE)
+                 AND ST_DWithin(i.location_coords, ST_GeogFromText($4::text), 250)
+                 AND ($5::halfvec(1024) IS NULL OR i.embedding IS NULL OR (i.embedding <=> $5::halfvec(1024)) < 0.16)
+               )
+               OR (
+                 ST_DWithin(i.location_coords, ST_GeogFromText($4::text), 1500)
+                 AND $5::halfvec(1024) IS NOT NULL
+                 AND i.embedding IS NOT NULL
+                 AND (i.embedding <=> $5::halfvec(1024)) < 0.08
+               )
+             )
+           ORDER BY i.is_leaf_enriched DESC, i.id ASC
+           LIMIT 1`,
+          [cand.urlHash, merged.starts_at, isApprox, coordsWkt, embeddingLiteral]
+        );
+
+        if (crossMatch.rows.length > 0) {
+          const canonRow = crossMatch.rows[0];
+          const canonShape: ItemRecordShape = {
+            url: canonRow.url,
+            entity_type: 'event',
+            title: canonRow.title,
+            summary: canonRow.summary,
+            image_url: canonRow.image_url,
+            published_at: new Date(canonRow.published_at).toISOString(),
+            starts_at: canonRow.starts_at ? new Date(canonRow.starts_at).toISOString() : null,
+            ends_at: canonRow.ends_at ? new Date(canonRow.ends_at).toISOString() : null,
+            is_all_day: Boolean(canonRow.is_all_day),
+            timezone: canonRow.timezone,
+            rrule: canonRow.rrule,
+            rrule_until: canonRow.rrule_until ? new Date(canonRow.rrule_until).toISOString() : null,
+            location_name: canonRow.location_name,
+            location_address: canonRow.location_address,
+            is_remote: Boolean(canonRow.is_remote),
+            price: canonRow.price !== null ? Number(canonRow.price) : null,
+            is_free: Boolean(canonRow.is_free),
+            tags: canonRow.tags ?? [],
+            attributes: canonRow.attributes ?? {},
+            raw_text: canonRow.raw_text,
+            is_leaf_enriched: Boolean(canonRow.is_leaf_enriched),
+            content_hash: canonRow.content_hash,
+          };
+
+          const withAlt: ItemRecordShape = {
+            ...merged,
+            attributes: {
+              ...merged.attributes,
+              alternate_urls: [...(merged.attributes.alternate_urls ?? []), merged.url],
+            },
+          };
+          const ratchetedCanon = atomicRatchetMerge(canonShape, withAlt);
+          const canonExpires = computeExpiresAt({
+            entity_type: ratchetedCanon.entity_type,
+            published_at: ratchetedCanon.published_at,
+            starts_at: ratchetedCanon.starts_at,
+            ends_at: ratchetedCanon.ends_at,
+            is_all_day: ratchetedCanon.is_all_day,
+            rrule: ratchetedCanon.rrule,
+            rrule_until: ratchetedCanon.rrule_until,
+            is_cancelled: ratchetedCanon.attributes.status === 'cancelled',
+          });
+
+          await this.pool.query(
+            `UPDATE items
+             SET title = $2,
+                 summary = $3,
+                 image_url = $4,
+                 starts_at = $5,
+                 ends_at = $6,
+                 is_all_day = $7,
+                 rrule = $8,
+                 rrule_until = $9,
+                 expires_at = $10,
+                 price = $11,
+                 is_free = $12,
+                 tags = $13::text[],
+                 attributes = $14::jsonb,
+                 raw_text = $15,
+                 is_leaf_enriched = $16,
+                 content_hash = $17,
+                 last_seen_at = NOW()
+             WHERE id = $1`,
+            [
+              canonRow.id,
+              ratchetedCanon.title,
+              ratchetedCanon.summary,
+              ratchetedCanon.image_url,
+              ratchetedCanon.starts_at,
+              ratchetedCanon.ends_at,
+              ratchetedCanon.is_all_day,
+              ratchetedCanon.rrule,
+              ratchetedCanon.rrule_until,
+              canonExpires,
+              ratchetedCanon.price,
+              ratchetedCanon.is_free,
+              ratchetedCanon.tags,
+              JSON.stringify(ratchetedCanon.attributes),
+              ratchetedCanon.raw_text,
+              ratchetedCanon.is_leaf_enriched,
+              ratchetedCanon.content_hash,
+            ]
+          );
+
+          await this.pool.query(
+            `INSERT INTO seen_urls (url_hash, url, canonical_item_id, rss_fingerprint, last_seen_at)
+             VALUES ($1, $2, $3, $4, NOW())
+             ON CONFLICT (url_hash) DO UPDATE
+               SET canonical_item_id = EXCLUDED.canonical_item_id,
+                   rss_fingerprint = COALESCE(EXCLUDED.rss_fingerprint, seen_urls.rss_fingerprint),
+                   last_seen_at = NOW()`,
+            [cand.urlHash, merged.url, canonRow.id, cand.rssFingerprint ?? null]
+          );
+          continue;
+        }
+      }
+
+      const expiresAt = computeExpiresAt({
+        entity_type: merged.entity_type,
+        published_at: merged.published_at,
+        starts_at: merged.starts_at,
+        ends_at: merged.ends_at,
+        is_all_day: merged.is_all_day,
+        rrule: merged.rrule,
+        rrule_until: merged.rrule_until,
+        is_cancelled: merged.attributes.status === 'cancelled',
+      });
+
+      const upsertRes = await this.pool.query<{ id: number }>(
+        `INSERT INTO items (
+           source_id, url, url_hash, entity_type, title, summary, image_url, image_dhash,
+           published_at, starts_at, ends_at, is_all_day, timezone, rrule, rrule_until,
+           last_seen_at, expires_at, location_name, location_address, location_coords,
+           is_remote, price, is_free, tags, attributes, raw_text, is_leaf_enriched,
+           content_hash, embedding
+         ) VALUES (
+           $1, $2, $3, $4, $5, $6, $7, $8::bit(64),
+           $9, $10, $11, $12, $13, $14, $15,
+           NOW(), $16, $17, $18, CASE WHEN $19::text IS NOT NULL THEN ST_GeogFromText($19::text) ELSE NULL END,
+           $20, $21, $22, $23::text[], $24::jsonb, $25, $26,
+           $27, $28::halfvec(1024)
+         )
+         ON CONFLICT (url_hash) DO UPDATE SET
+           entity_type = EXCLUDED.entity_type,
+           title = EXCLUDED.title,
+           summary = EXCLUDED.summary,
+           image_url = COALESCE(EXCLUDED.image_url, items.image_url),
+           image_dhash = COALESCE(EXCLUDED.image_dhash, items.image_dhash),
+           starts_at = EXCLUDED.starts_at,
+           ends_at = EXCLUDED.ends_at,
+           is_all_day = EXCLUDED.is_all_day,
+           timezone = EXCLUDED.timezone,
+           rrule = EXCLUDED.rrule,
+           rrule_until = EXCLUDED.rrule_until,
+           last_seen_at = NOW(),
+           expires_at = EXCLUDED.expires_at,
+           location_name = EXCLUDED.location_name,
+           location_address = EXCLUDED.location_address,
+           location_coords = COALESCE(EXCLUDED.location_coords, items.location_coords),
+           is_remote = EXCLUDED.is_remote,
+           price = EXCLUDED.price,
+           is_free = EXCLUDED.is_free,
+           tags = EXCLUDED.tags,
+           attributes = EXCLUDED.attributes,
+           raw_text = EXCLUDED.raw_text,
+           is_leaf_enriched = EXCLUDED.is_leaf_enriched,
+           content_hash = EXCLUDED.content_hash,
+           embedding = COALESCE(EXCLUDED.embedding, items.embedding)
+         RETURNING id`,
+        [
+          source.id,
+          merged.url,
+          cand.urlHash,
+          merged.entity_type,
+          merged.title,
+          merged.summary,
+          merged.image_url,
+          imageDhashBits,
+          merged.published_at,
+          merged.starts_at,
+          merged.ends_at,
+          merged.is_all_day,
+          merged.timezone,
+          merged.rrule,
+          merged.rrule_until,
+          expiresAt,
+          merged.location_name,
+          merged.location_address,
+          coordsWkt,
+          merged.is_remote,
+          merged.price,
+          merged.is_free,
+          merged.tags,
+          JSON.stringify(merged.attributes),
+          merged.raw_text,
+          merged.is_leaf_enriched,
+          merged.content_hash,
+          embeddingLiteral,
+        ]
+      );
+
+      const savedId = upsertRes.rows[0]?.id;
+      if (savedId) {
+        persistedCount++;
+        await this.pool.query(
+          `INSERT INTO seen_urls (url_hash, url, canonical_item_id, rss_fingerprint, last_seen_at)
+           VALUES ($1, $2, $3, $4, NOW())
+           ON CONFLICT (url_hash) DO UPDATE
+             SET canonical_item_id = EXCLUDED.canonical_item_id,
+                 rss_fingerprint = COALESCE(EXCLUDED.rss_fingerprint, seen_urls.rss_fingerprint),
+                 last_seen_at = NOW()`,
+          [cand.urlHash, merged.url, savedId, cand.rssFingerprint ?? null]
+        );
+      }
+    }
+
+    if (persistedCount > 0) {
+      await this.syncAllActiveFeedsRulesAndAlerts();
+    }
+
+    return persistedCount;
+  }
+
+  async pollScrapeSource(source: SourceRow): Promise<void> {
+    return this.trackJob(async () => {
+      const startMs = Date.now();
+      const scrapeRes = await this.firecrawl.scrape(source.url);
+
+      if (!scrapeRes.ok) {
+        const nextFailures = source.consecutive_failures + 1;
+        const nextStatus = nextFailures >= 5 ? 'paused' : source.status;
+        await this.pool.query(
+          `UPDATE sources
+           SET consecutive_failures = $2,
+               status = $3,
+               last_polled_at = NOW()
+           WHERE id = $1`,
+          [source.id, nextFailures, nextStatus]
+        );
+        await logPipelineEvent(this.pool, {
+          stage: 'scrape',
+          level: 'error',
+          source_id: source.id,
+          duration_ms: Date.now() - startMs,
+          message: scrapeRes.errorReason ?? 'Firecrawl scrape failed',
+          details: { consecutive_failures: nextFailures, status: nextStatus },
+        });
+        return;
+      }
+
+      await this.pool.query(
+        `UPDATE sources SET consecutive_failures = 0, last_polled_at = NOW() WHERE id = $1`,
+        [source.id]
+      );
+
+      const mdHash = createHash('sha256').update(scrapeRes.markdown).digest('hex');
+      const allowedTags = await this.loadAllowedTags();
+
+      // Static HTML Hub Lease Renewal & Stub Draining
+      if (source.last_markdown_hash && mdHash === source.last_markdown_hash) {
+        await this.pool.query(
+          `UPDATE items
+           SET last_seen_at = NOW(),
+               expires_at = CASE
+                 WHEN entity_type = 'event' AND rrule IS NOT NULL AND rrule_until IS NULL
+                 THEN NOW() + INTERVAL '35 days'
+                 ELSE expires_at
+               END
+           WHERE source_id = $1 AND (expires_at IS NULL OR expires_at > NOW())`,
+          [source.id]
+        );
+        await this.pool.query(
+          `UPDATE seen_urls su
+           SET last_seen_at = NOW()
+           FROM items i
+           WHERE su.canonical_item_id = i.id
+             AND i.source_id = $1
+             AND (i.expires_at IS NULL OR i.expires_at > NOW())`,
+          [source.id]
+        );
+
+        const stubsRes = await this.pool.query<Record<string, any>>(
+          `SELECT *
+           FROM items
+           WHERE source_id = $1
+             AND is_leaf_enriched = FALSE
+             AND url NOT LIKE ($2 || '#item-%')
+             AND (expires_at IS NULL OR expires_at > NOW())
+           ORDER BY id ASC
+           LIMIT 10`,
+          [source.id, source.url.split('#')[0]]
+        );
+
+        if (stubsRes.rows.length > 0) {
+          const stubCandidates: CandidatePrePersist[] = stubsRes.rows.map((r) => ({
+            urlHash: r.url_hash,
+            isStub: true,
+            item: {
+              url: r.url,
+              entity_type: r.entity_type,
+              title: r.title,
+              summary: r.summary,
+              image_url: r.image_url,
+              published_at: new Date(r.published_at).toISOString(),
+              starts_at: r.starts_at ? new Date(r.starts_at).toISOString() : null,
+              ends_at: r.ends_at ? new Date(r.ends_at).toISOString() : null,
+              is_all_day: Boolean(r.is_all_day),
+              timezone: r.timezone,
+              rrule: r.rrule,
+              rrule_until: r.rrule_until ? new Date(r.rrule_until).toISOString() : null,
+              location_name: r.location_name,
+              location_address: r.location_address,
+              is_remote: Boolean(r.is_remote),
+              price: r.price !== null ? Number(r.price) : null,
+              is_free: Boolean(r.is_free),
+              tags: r.tags ?? [],
+              attributes: r.attributes ?? {},
+              raw_text: r.raw_text,
+              is_leaf_enriched: false,
+              content_hash: r.content_hash,
+            },
+          }));
+          await this.processCandidateItems(source, stubCandidates, allowedTags);
+        }
+
+        await logPipelineEvent(this.pool, {
+          stage: 'scrape',
+          level: 'info',
+          source_id: source.id,
+          items_in: stubsRes.rows.length,
+          items_out: stubsRes.rows.length,
+          duration_ms: Date.now() - startMs,
+          message: `Unchanged hub markdown hash; renewed leases & drained ${stubsRes.rows.length} stubs`,
+        });
+        return;
+      }
+
+      const extracted = await this.ollama.extractFromMarkdown({
+        sourceUrl: source.url,
+        sourceName: source.name,
+        timezoneHint: source.timezone_hint,
+        regionHint: source.region_hint,
+        markdown: scrapeRes.markdown,
+        allowedTags,
+      });
+
+      // Only auto-tombstone page_type === 'leaf' when is_verified_hub === FALSE
+      if (
+        extracted.page_type === 'leaf' &&
+        !source.is_verified_hub &&
+        extracted.items.length <= 1
+      ) {
+        await this.pool.query(
+          `UPDATE sources
+           SET status = 'rejected',
+               reject_reason = 'Auto-rejected single leaf page (not a recurring multi-item hub)',
+               last_markdown_hash = $2
+           WHERE id = $1`,
+          [source.id, mdHash]
+        );
+        await logPipelineEvent(this.pool, {
+          stage: 'extract',
+          level: 'warn',
+          source_id: source.id,
+          items_in: extracted.items.length,
+          items_out: 0,
+          duration_ms: Date.now() - startMs,
+          message: `Tombstoned unverified leaf source ${source.url}`,
+        });
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      const candidates: CandidatePrePersist[] = [];
+      for (const raw of extracted.items) {
+        const built = this.buildCandidateFromExtracted(
+          raw,
+          source,
+          nowIso,
+          null,
+          false
+        );
+        if (built) candidates.push(built);
+      }
+
+      const becameVerified = source.is_verified_hub || candidates.length >= 3;
+      await this.pool.query(
+        `UPDATE sources
+         SET last_markdown_hash = $2,
+             is_verified_hub = $3,
+             empty_polls = CASE WHEN $4::int = 0 THEN empty_polls + 1 ELSE 0 END
+         WHERE id = $1`,
+        [source.id, mdHash, becameVerified, candidates.length]
+      );
+
+      const outCount = await this.processCandidateItems(source, candidates, allowedTags);
+      await logPipelineEvent(this.pool, {
+        stage: 'scrape',
+        level: 'info',
+        source_id: source.id,
+        items_in: candidates.length,
+        items_out: outCount,
+        duration_ms: Date.now() - startMs,
+        message: `Scraped & extracted ${outCount}/${candidates.length} items from ${source.name}`,
+      });
+    });
+  }
+
+  async pollIcalSource(source: SourceRow): Promise<void> {
+    return this.trackJob(async () => {
+      const startMs = Date.now();
+      try {
+        const res = await ssrfSafeFetch(source.url, {
+          timeoutMs: 15_000,
+          maxBytes: 8 * 1024 * 1024,
+          headers: { Accept: 'text/calendar, text/plain;q=0.9, */*;q=0.5' },
+        });
+        if (res.statusCode < 200 || res.statusCode >= 300) {
+          throw new Error(`iCal HTTP ${res.statusCode}`);
+        }
+
+        const grouped = parseIcsCalendarText(res.body.toString('utf8'), {
+          sourceUrl: source.url,
+          timezoneHint: source.timezone_hint,
+        });
+
+        // Expire any cancelled RECURRENCE-ID exception rows without expiring master
+        if (grouped.expireUrls.length > 0) {
+          const expireHashes = grouped.expireUrls.map((u) => hashUrl(u));
+          await this.pool.query(
+            `UPDATE items
+             SET expires_at = NOW(),
+                 attributes = jsonb_set(COALESCE(attributes, '{}'::jsonb), '{status}', '"cancelled"')
+             WHERE url_hash = ANY($1::text[])`,
+            [expireHashes]
+          );
+        }
+
+        const allowedTags = await this.loadAllowedTags();
+        const nowIso = new Date().toISOString();
+        const candidates: CandidatePrePersist[] = grouped.items.map((ev) => {
+          const tags = Array.from(new Set(source.auto_tags ?? [])).sort();
+          const base: Omit<ItemRecordShape, 'content_hash'> = {
+            url: ev.url,
+            entity_type: 'event',
+            title: ev.title,
+            summary: ev.summary,
+            image_url: null,
+            published_at: nowIso,
+            starts_at: ev.starts_at,
+            ends_at: ev.ends_at,
+            is_all_day: ev.is_all_day,
+            timezone: ev.timezone,
+            rrule: ev.rrule,
+            rrule_until: ev.rrule_until,
+            location_name: ev.location_name,
+            location_address: ev.location_address,
+            is_remote: false,
+            price: null,
+            is_free: false,
+            tags,
+            attributes: ev.attributes,
+            raw_text: ev.summary,
+            is_leaf_enriched: true,
+          };
+          return {
+            urlHash: hashUrl(ev.url),
+            isStub: false,
+            item: {
+              ...base,
+              content_hash: computeItemContentHash(base),
+            },
+          };
+        });
+
+        await this.pool.query(
+          `UPDATE sources
+           SET consecutive_failures = 0,
+               last_polled_at = NOW(),
+               empty_polls = CASE WHEN $2::int = 0 THEN empty_polls + 1 ELSE 0 END
+           WHERE id = $1`,
+          [source.id, candidates.length]
+        );
+
+        const outCount = await this.processCandidateItems(source, candidates, allowedTags);
+        await logPipelineEvent(this.pool, {
+          stage: 'ical',
+          level: 'info',
+          source_id: source.id,
+          items_in: candidates.length,
+          items_out: outCount,
+          duration_ms: Date.now() - startMs,
+          message: `Polled iCal ${source.name}: ${outCount}/${candidates.length} updated`,
+        });
+      } catch (err) {
+        const nextFailures = source.consecutive_failures + 1;
+        const nextStatus = nextFailures >= 5 ? 'paused' : source.status;
+        await this.pool.query(
+          `UPDATE sources
+           SET consecutive_failures = $2, status = $3, last_polled_at = NOW()
+           WHERE id = $1`,
+          [source.id, nextFailures, nextStatus]
+        );
+        await logPipelineEvent(this.pool, {
+          stage: 'ical',
+          level: 'error',
+          source_id: source.id,
+          duration_ms: Date.now() - startMs,
+          message: `iCal poll failed: ${(err as Error).message}`,
+        });
+      }
+    });
+  }
+
+  async ingestMinifluxEntries(entries: readonly MinifluxEntry[]): Promise<number[]> {
+    if (entries.length === 0) return [];
+    return this.trackJob(async () => {
+      const startMs = Date.now();
+      const allowedTags = await this.loadAllowedTags();
+      const processedEntryIds: number[] = [];
+
+      // Group entries by Miniflux feed_id
+      const byFeed = new Map<number, MinifluxEntry[]>();
+      for (const e of entries) {
+        if (!e || !e.feed_id) continue;
+        let list = byFeed.get(e.feed_id);
+        if (!list) {
+          list = [];
+          byFeed.set(e.feed_id, list);
+        }
+        list.push(e);
+      }
+
+      for (const [feedId, feedEntries] of Array.from(byFeed.entries())) {
+        const sample = feedEntries[0];
+        const rawFeedUrl =
+          sample.feed?.feed_url || sample.feed?.site_url || `${this.config.minifluxUrl}/feeds/${feedId}`;
+        const canonFeedUrl = canonicalizeUrl(rawFeedUrl) ?? rawFeedUrl;
+
+        let sourceRes = await this.pool.query<SourceRow>(
+          `SELECT id, name, url, source_type, miniflux_feed_id, status, is_verified_hub,
+                  auto_tags, timezone_hint, region_hint,
+                  CASE WHEN default_coords IS NOT NULL THEN ST_Y(default_coords::geometry) ELSE NULL END AS default_lat,
+                  CASE WHEN default_coords IS NOT NULL THEN ST_X(default_coords::geometry) ELSE NULL END AS default_lng,
+                  last_markdown_hash, consecutive_failures, empty_polls, poll_interval_mins
+           FROM sources
+           WHERE miniflux_feed_id = $1 OR url = $2
+           LIMIT 1`,
+          [feedId, canonFeedUrl]
+        );
+
+        let source = sourceRes.rows[0];
+        if (!source) {
+          const inserted = await this.pool.query<SourceRow>(
+            `INSERT INTO sources (name, url, source_type, miniflux_feed_id, status)
+             VALUES ($1, $2, 'rss', $3, 'active')
+             ON CONFLICT (url) DO UPDATE SET miniflux_feed_id = COALESCE(sources.miniflux_feed_id, EXCLUDED.miniflux_feed_id)
+             RETURNING id, name, url, source_type, miniflux_feed_id, status, is_verified_hub,
+                       auto_tags, timezone_hint, region_hint,
+                       NULL::float8 AS default_lat, NULL::float8 AS default_lng,
+                       last_markdown_hash, consecutive_failures, empty_polls, poll_interval_mins`,
+            [(sample.feed?.title || `Miniflux Feed #${feedId}`).slice(0, 140), canonFeedUrl, feedId]
+          );
+          source = inserted.rows[0];
+        }
+
+        if (!source || source.status !== 'active') {
+          // Drop entries if tombstoned or paused, still mark read so Miniflux queue stays clean
+          processedEntryIds.push(...feedEntries.map((e) => e.id));
+          continue;
+        }
+
+        const candidates: CandidatePrePersist[] = [];
+        for (const entry of feedEntries) {
+          const canonEntryUrl = canonicalizeUrl(entry.url, source.url);
+          if (!canonEntryUrl) {
+            processedEntryIds.push(entry.id);
+            continue;
+          }
+          const urlHash = hashUrl(canonEntryUrl);
+          const fp = computeRssFingerprint(entry.title, entry.content, entry.enclosures);
+
+          // Fast pre-LLM fingerprint check
+          const suCheck = await this.pool.query<{ rss_fingerprint: string | null }>(
+            `SELECT rss_fingerprint FROM seen_urls WHERE url_hash = $1`,
+            [urlHash]
+          );
+          if (suCheck.rows.length > 0 && suCheck.rows[0].rss_fingerprint === fp) {
+            await this.pool.query(
+              `UPDATE seen_urls SET last_seen_at = NOW() WHERE url_hash = $1`,
+              [urlHash]
+            );
+            processedEntryIds.push(entry.id);
+            continue;
+          }
+
+          const enclosureImg = entry.enclosures?.find((enc) =>
+            /^image\/(jpeg|png|webp|gif|avif)$/i.test(enc.mime_type ?? '')
+          )?.url;
+
+          const mdSnippet = `# ${entry.title}\nURL: ${canonEntryUrl}\n${enclosureImg ? `Image: ${enclosureImg}\n` : ''}\n${entry.content ?? ''}`;
+          try {
+            const extracted = await this.ollama.extractFromMarkdown({
+              sourceUrl: canonEntryUrl,
+              sourceName: source.name,
+              timezoneHint: source.timezone_hint,
+              regionHint: source.region_hint,
+              markdown: mdSnippet,
+              allowedTags,
+              isLeafScrape: true,
+            });
+            const pubIso = entry.published_at
+              ? new Date(entry.published_at).toISOString()
+              : new Date().toISOString();
+
+            if (extracted.items.length > 0) {
+              const raw = extracted.items[0];
+              const isReddit = isRedditHost(canonEntryUrl);
+              const built = this.buildCandidateFromExtracted(
+                {
+                  ...raw,
+                  url: canonEntryUrl,
+                  image_url: raw.image_url || enclosureImg || null,
+                  // Late-2026 Reddit constraint: never 1-hop Reddit links; fail open using Google Alert snippet
+                  is_stub: isReddit ? false : raw.is_stub,
+                },
+                source,
+                pubIso,
+                (entry.content ?? '').slice(0, 10_000),
+                isReddit ? true : !raw.is_stub,
+                fp
+              );
+              if (built) candidates.push(built);
+            }
+          } catch {
+            // Leave unread if Ollama is unreachable so hourly reconciler retries cleanly!
+            continue;
+          }
+          processedEntryIds.push(entry.id);
+        }
+
+        if (candidates.length > 0) {
+          const outCount = await this.processCandidateItems(source, candidates, allowedTags);
+          await logPipelineEvent(this.pool, {
+            stage: 'miniflux',
+            level: 'info',
+            source_id: source.id,
+            items_in: feedEntries.length,
+            items_out: outCount,
+            duration_ms: Date.now() - startMs,
+            message: `Ingested ${outCount}/${feedEntries.length} Miniflux entries for ${source.name}`,
+          });
+        }
+      }
+
+      return processedEntryIds;
+    });
+  }
+
+  async reconcileMinifluxAndSelfHeal(): Promise<void> {
+    return this.trackJob(async () => {
+      const startMs = Date.now();
+      // 1. Reconcile unread Miniflux entries
+      try {
+        const unread = await this.miniflux.getUnreadEntries(100);
+        if (unread.length > 0) {
+          const doneIds = await this.ingestMinifluxEntries(unread);
+          if (doneIds.length > 0) {
+            await this.miniflux.markEntriesRead(doneIds);
+          }
+        }
+      } catch (err) {
+        await logPipelineEvent(this.pool, {
+          stage: 'sync',
+          level: 'warn',
+          message: `Miniflux hourly reconcile skipped: ${(err as Error).message}`,
+        });
+      }
+
+      // 2. Self-heal NULL embeddings across tags, feeds (cardinality(seed_topics) > 0), and active items
+      let healedCount = 0;
+      try {
+        const nullTags = await this.pool.query<{
+          slug: string;
+          name: string;
+          definition: string;
+        }>(`SELECT slug, name, definition FROM tags WHERE tag_embedding IS NULL LIMIT 50`);
+        if (nullTags.rows.length > 0) {
+          const vecs = await this.ollama.embedBatch(
+            nullTags.rows.map((t) => formatTagEmbedInput(t))
+          );
+          for (let i = 0; i < nullTags.rows.length; i++) {
+            await this.pool.query(
+              `UPDATE tags SET tag_embedding = $2::halfvec(1024) WHERE slug = $1`,
+              [nullTags.rows[i].slug, toPgHalfvecLiteral(vecs[i])]
+            );
+            healedCount++;
+          }
+        }
+
+        const nullFeeds = await this.pool.query<{ id: number; seed_topics: string[] }>(
+          `SELECT id, seed_topics FROM feeds WHERE seed_embedding IS NULL AND cardinality(seed_topics) > 0 LIMIT 50`
+        );
+        if (nullFeeds.rows.length > 0) {
+          const vecs = await this.ollama.embedBatch(
+            nullFeeds.rows.map((f) => formatFeedSeedEmbedInput(f.seed_topics))
+          );
+          for (let i = 0; i < nullFeeds.rows.length; i++) {
+            await this.pool.query(
+              `UPDATE feeds SET seed_embedding = $2::halfvec(1024) WHERE id = $1`,
+              [nullFeeds.rows[i].id, toPgHalfvecLiteral(vecs[i])]
+            );
+            healedCount++;
+          }
+        }
+
+        const nullItems = await this.pool.query<{
+          id: number;
+          entity_type: EntityType;
+          title: string;
+          summary: string | null;
+          location_name: string | null;
+          tags: string[];
+          attributes: ItemAttributes;
+        }>(
+          `SELECT id, entity_type, title, summary, location_name, tags, attributes
+           FROM items
+           WHERE embedding IS NULL AND (expires_at IS NULL OR expires_at > NOW())
+           ORDER BY id DESC
+           LIMIT 50`
+        );
+        if (nullItems.rows.length > 0) {
+          const vecs = await this.ollama.embedBatch(
+            nullItems.rows.map((it) => formatItemEmbedInput(it))
+          );
+          for (let i = 0; i < nullItems.rows.length; i++) {
+            await this.pool.query(
+              `UPDATE items SET embedding = $2::halfvec(1024) WHERE id = $1`,
+              [nullItems.rows[i].id, toPgHalfvecLiteral(vecs[i])]
+            );
+            healedCount++;
+          }
+        }
+
+        if (healedCount > 0) {
+          await logPipelineEvent(this.pool, {
+            stage: 'embed',
+            level: 'info',
+            items_in: healedCount,
+            items_out: healedCount,
+            duration_ms: Date.now() - startMs,
+            message: `Hourly self-healer embedded ${healedCount} NULL rows`,
+          });
+        }
+      } catch (err) {
+        await logPipelineEvent(this.pool, {
+          stage: 'embed',
+          level: 'warn',
+          duration_ms: Date.now() - startMs,
+          message: `Self-healer embed pass failed: ${(err as Error).message}`,
+        });
+      }
+    });
+  }
+
+  private async loadFeedRowForQuery(feedId: number): Promise<{
+    feed: FeedRowForQuery;
+    posProtos: SqlPrototypeParam[];
+    negProtos: SqlPrototypeParam[];
+  } | null> {
+    const res = await this.pool.query<Record<string, any>>(
+      `SELECT
+         id, slug, name, allowed_types, require_all_tags, require_any_tags, exclude_tags,
+         require_any_keywords, require_all_keywords, exclude_keywords,
+         CASE WHEN center_coords IS NOT NULL THEN ST_AsText(center_coords::geometry) ELSE NULL END AS center_wkt,
+         radius_miles, include_remote, max_price, allow_unpriced, only_free, max_age_days,
+         seed_embedding::text AS seed_embedding_literal,
+         custom_rules, push_notify, push_min_prob, is_active
+       FROM feeds
+       WHERE id = $1`,
+      [feedId]
+    );
+    if (res.rows.length === 0) return null;
+    const r = res.rows[0];
+    const feed: FeedRowForQuery = {
+      id: r.id,
+      slug: r.slug,
+      name: r.name,
+      allowed_types: r.allowed_types ?? [],
+      require_all_tags: r.require_all_tags ?? [],
+      require_any_tags: r.require_any_tags ?? [],
+      exclude_tags: r.exclude_tags ?? [],
+      require_any_keywords: r.require_any_keywords ?? [],
+      require_all_keywords: r.require_all_keywords ?? [],
+      exclude_keywords: r.exclude_keywords ?? [],
+      center_wkt: r.center_wkt,
+      radius_miles: r.radius_miles !== null ? Number(r.radius_miles) : null,
+      include_remote: Boolean(r.include_remote),
+      max_price: r.max_price !== null ? Number(r.max_price) : null,
+      allow_unpriced: Boolean(r.allow_unpriced),
+      only_free: Boolean(r.only_free),
+      max_age_days: r.max_age_days !== null ? Number(r.max_age_days) : null,
+      seed_embedding_literal: r.seed_embedding_literal,
+      custom_rules: Array.isArray(r.custom_rules) ? r.custom_rules : [],
+      push_notify: Boolean(r.push_notify),
+      push_min_prob: Number(r.push_min_prob ?? 0.7),
+    };
+
+    const protoRes = await this.pool.query<{
+      polarity: number;
+      strength: number;
+      proto_text: string;
+    }>(
+      `(SELECT polarity, strength, prototype::text AS proto_text
+        FROM feed_taste_prototypes
+        WHERE feed_id = $1 AND polarity = 1
+        ORDER BY strength DESC LIMIT 16)
+       UNION ALL
+       (SELECT polarity, strength, prototype::text AS proto_text
+        FROM feed_taste_prototypes
+        WHERE feed_id = $1 AND polarity = -1
+        ORDER BY strength DESC LIMIT 16)`,
+      [feedId]
+    );
+
+    const posProtos: SqlPrototypeParam[] = [];
+    const negProtos: SqlPrototypeParam[] = [];
+    for (const p of protoRes.rows) {
+      if (Number(p.polarity) === 1) {
+        posProtos.push({ strength: Number(p.strength), prototypeLiteral: p.proto_text });
+      } else {
+        negProtos.push({ strength: Number(p.strength), prototypeLiteral: p.proto_text });
+      }
+    }
+
+    return { feed, posProtos, negProtos };
+  }
+
+  async syncFeedRules(feedId: number): Promise<void> {
+    return this.trackJob(async () => {
+      const startMs = Date.now();
+      const loaded = await this.loadFeedRowForQuery(feedId);
+      if (!loaded) return;
+      const { feed, posProtos, negProtos } = loaded;
+
+      if (feed.custom_rules.length > 0) {
+        // Find top 4W-filtered candidates regardless of current rule verdict
+        const preQuery = compileFeedStreamSql({
+          feed,
+          positivePrototypes: posProtos,
+          negativePrototypes: negProtos,
+          asOfTs: new Date().toISOString(),
+          refreshSeed: 0,
+          limit: 50,
+          offset: 0,
+          forAlerts: false,
+          skipCustomRules: true,
+        });
+
+        const candRes = await this.pool.query<Record<string, any>>(
+          preQuery.sql,
+          preQuery.values
+        );
+
+        let verifiedCount = 0;
+        for (const item of candRes.rows) {
+          for (const rule of feed.custom_rules as CustomRule[]) {
+            const check = await this.pool.query<{ verdict: string }>(
+              `SELECT verdict FROM rule_verifications
+               WHERE item_id = $1 AND rule_hash = $2 AND content_hash = $3`,
+              [item.id, rule.rule_hash, item.content_hash]
+            );
+            if (check.rows.length > 0) continue;
+
+            try {
+              const itemDesc = `[${item.entity_type}] ${item.title}\nSummary: ${item.summary ?? ''}\nLocation: ${item.location_name ?? 'N/A'}\nPrice: ${item.is_free ? 'Free' : item.price ?? 'Unpriced'}\nTags: ${(item.tags ?? []).join(', ')}\nAttributes: ${JSON.stringify(item.attributes ?? {})}`;
+              const verdictRes = await this.ollama.verifyCustomRule({
+                rulePrompt: rule.prompt,
+                itemText: itemDesc,
+              });
+              await this.pool.query(
+                `INSERT INTO rule_verifications (item_id, rule_hash, content_hash, verdict, reason, verified_at)
+                 VALUES ($1, $2, $3, $4, $5, NOW())
+                 ON CONFLICT (item_id, rule_hash) DO UPDATE
+                   SET content_hash = EXCLUDED.content_hash,
+                       verdict = EXCLUDED.verdict,
+                       reason = EXCLUDED.reason,
+                       verified_at = NOW()`,
+                [
+                  item.id,
+                  rule.rule_hash,
+                  item.content_hash,
+                  verdictRes.verdict,
+                  verdictRes.reason,
+                ]
+              );
+              verifiedCount++;
+            } catch {
+              // leave unverified for next retry
+            }
+          }
+        }
+
+        if (verifiedCount > 0) {
+          await logPipelineEvent(this.pool, {
+            stage: 'rules',
+            level: 'info',
+            items_in: candRes.rows.length,
+            items_out: verifiedCount,
+            duration_ms: Date.now() - startMs,
+            message: `Verified ${verifiedCount} custom rule checks for feed ${feed.slug}`,
+          });
+        }
+      }
+
+      if (feed.push_notify) {
+        await this.evaluateFeedAlerts(feedId);
+      }
+    });
+  }
+
+  async evaluateFeedAlerts(feedId: number): Promise<void> {
+    const loaded = await this.loadFeedRowForQuery(feedId);
+    if (!loaded || !loaded.feed.push_notify) return;
+
+    const alertSql = compileFeedStreamSql({
+      feed: loaded.feed,
+      positivePrototypes: loaded.posProtos,
+      negativePrototypes: loaded.negProtos,
+      asOfTs: new Date().toISOString(),
+      refreshSeed: 0,
+      limit: 25,
+      offset: 0,
+      forAlerts: true,
+    });
+
+    const matches = await this.pool.query<Record<string, any>>(
+      alertSql.sql,
+      alertSql.values
+    );
+
+    let sent = 0;
+    for (const row of matches.rows) {
+      const probPct = Math.round(Number(row.probability) * 100);
+      const isPriceDrop =
+        row.notified_at !== null &&
+        row.entity_type === 'listing' &&
+        row.eff_price !== null;
+      const titlePrefix = isPriceDrop ? `[Price Drop -> $${row.eff_price}]` : `[${probPct}%]`;
+
+      const delivered = await this.ntfy.sendAlert({
+        title: `${titlePrefix} ${loaded.feed.name}: ${row.title}`,
+        message: row.summary || row.location_name || row.url,
+        clickUrl: row.url,
+        tags: row.tags ?? [],
+      });
+
+      if (delivered || !this.config.ntfyUrl) {
+        await this.pool.query(
+          `INSERT INTO feed_interactions (feed_id, item_id, notified_at, notified_price, updated_at)
+           VALUES ($1, $2, NOW(), $3, NOW())
+           ON CONFLICT (feed_id, item_id) DO UPDATE
+             SET notified_at = NOW(),
+                 notified_price = EXCLUDED.notified_price,
+                 updated_at = NOW()`,
+          [feedId, row.id, row.eff_price]
+        );
+        if (delivered) sent++;
+      }
+    }
+
+    if (sent > 0) {
+      await logPipelineEvent(this.pool, {
+        stage: 'alerts',
+        level: 'info',
+        items_in: matches.rows.length,
+        items_out: sent,
+        message: `Sent ${sent} ntfy push alerts for feed ${loaded.feed.slug}`,
+      });
+    }
+  }
+
+  async syncAllActiveFeedsRulesAndAlerts(): Promise<void> {
+    const feeds = await this.pool.query<{ id: number }>(
+      `SELECT id FROM feeds WHERE is_active = TRUE AND (jsonb_array_length(custom_rules) > 0 OR push_notify = TRUE)`
+    );
+    for (const f of feeds.rows) {
+      await this.syncFeedRules(f.id);
+    }
+  }
+
+  async backfillTagRetroactive(tag: {
+    slug: string;
+    name: string;
+    definition: string;
+    embeddingLiteral: string;
+  }): Promise<void> {
+    return this.trackJob(async () => {
+      const startMs = Date.now();
+      try {
+        const candidatesRes = await this.pool.query<{
+          id: number;
+          title: string;
+          summary: string | null;
+        }>(`SELECT id, title, summary FROM match_items_for_tag($1::halfvec(1024), 150)`, [
+          tag.embeddingLiteral,
+        ]);
+
+        const matchedIds: number[] = [];
+        for (let i = 0; i < candidatesRes.rows.length; i += 25) {
+          const batch = candidatesRes.rows.slice(i, i + 25);
+          const ids = await this.ollama.verifyTagBatch({
+            tagSlug: tag.slug,
+            tagName: tag.name,
+            tagDefinition: tag.definition,
+            candidates: batch,
+          });
+          matchedIds.push(...ids);
+        }
+
+        if (matchedIds.length > 0) {
+          await this.pool.query(
+            `UPDATE items
+             SET tags = (SELECT ARRAY(SELECT DISTINCT unnest(array_append(tags, $2)) ORDER BY 1))
+             WHERE id = ANY($1::bigint[]) AND NOT (tags @> ARRAY[$2]::text[])`,
+            [matchedIds, tag.slug]
+          );
+        }
+
+        await this.syncAllActiveFeedsRulesAndAlerts();
+        await logPipelineEvent(this.pool, {
+          stage: 'sync',
+          level: 'info',
+          items_in: candidatesRes.rows.length,
+          items_out: matchedIds.length,
+          duration_ms: Date.now() - startMs,
+          message: `Retroactively backfilled tag "${tag.slug}" onto ${matchedIds.length} items`,
+        });
+      } catch (err) {
+        await logPipelineEvent(this.pool, {
+          stage: 'sync',
+          level: 'warn',
+          duration_ms: Date.now() - startMs,
+          message: `Tag backfill failed for ${tag.slug}: ${(err as Error).message}`,
+        });
+      }
+    });
+  }
+
+  async runAutonomousScout(): Promise<number> {
+    return this.trackJob(async () => {
+      const startMs = Date.now();
+      const feedsRes = await this.pool.query<{
+        id: number;
+        name: string;
+        seed_topics: string[];
+        center_name: string | null;
+        allowed_types: EntityType[];
+      }>(
+        `SELECT id, name, seed_topics, center_name, allowed_types
+         FROM feeds
+         WHERE is_active = TRUE AND auto_scout = TRUE`
+      );
+
+      let discoveredCount = 0;
+
+      for (const feed of feedsRes.rows) {
+        const phrases = compileNaturalScoutPhrases(feed);
+        for (const phrase of phrases) {
+          let results;
+          try {
+            results = await this.searxng.search(phrase);
+          } catch {
+            continue;
+          }
+
+          for (const hit of results.slice(0, 5)) {
+            const canonUrl = canonicalizeUrl(hit.url);
+            if (!canonUrl || isRedditHost(canonUrl)) continue;
+
+            // Check existing or tombstoned source on hub URL
+            const existingHub = await this.pool.query<{ id: number; status: string }>(
+              `SELECT id, status FROM sources WHERE url = $1`,
+              [canonUrl]
+            );
+            if (existingHub.rows.length > 0) continue;
+
+            try {
+              const probe = await ssrfSafeFetch(canonUrl, {
+                timeoutMs: 10_000,
+                maxBytes: 512 * 1024,
+              });
+              if (probe.statusCode < 200 || probe.statusCode >= 300) continue;
+
+              const ct = probe.contentType;
+              // 1. Direct .ics feed
+              if (ct.includes('text/calendar') || /\.ics$/i.test(new URL(canonUrl).pathname)) {
+                await this.pool.query(
+                  `INSERT INTO sources (name, url, source_type, status, region_hint)
+                   VALUES ($1, $2, 'ical', 'active', $3)
+                   ON CONFLICT (url) DO NOTHING`,
+                  [(hit.title || canonUrl).slice(0, 140), canonUrl, feed.center_name]
+                );
+                discoveredCount++;
+                continue;
+              }
+
+              // 2. Direct RSS/Atom XML
+              if (/rss|atom|xml/i.test(ct)) {
+                const mfId = await this.miniflux.createFeed(canonUrl).catch(() => null);
+                await this.pool.query(
+                  `INSERT INTO sources (name, url, source_type, miniflux_feed_id, status, region_hint)
+                   VALUES ($1, $2, 'rss', $3, 'active', $4)
+                   ON CONFLICT (url) DO NOTHING`,
+                  [(hit.title || canonUrl).slice(0, 140), canonUrl, mfId, feed.center_name]
+                );
+                discoveredCount++;
+                continue;
+              }
+
+              // 3. HTML page -> check <link rel="alternate"> RSS/Atom first (including tombstone check!)
+              if (ct.includes('text/html')) {
+                const html = probe.body.toString('utf8');
+                const altFeedUrl = discoverAlternateFeedUrl(html, canonUrl);
+                if (altFeedUrl) {
+                  const altExisting = await this.pool.query<{ id: number }>(
+                    `SELECT id FROM sources WHERE url = $1`,
+                    [altFeedUrl]
+                  );
+                  if (altExisting.rows.length > 0) continue;
+
+                  const mfId = await this.miniflux.createFeed(altFeedUrl).catch(() => null);
+                  await this.pool.query(
+                    `INSERT INTO sources (name, url, source_type, miniflux_feed_id, status, region_hint)
+                     VALUES ($1, $2, 'rss', $3, 'active', $4)
+                     ON CONFLICT (url) DO NOTHING`,
+                    [(hit.title || altFeedUrl).slice(0, 140), altFeedUrl, mfId, feed.center_name]
+                  );
+                  discoveredCount++;
+                } else {
+                  await this.pool.query(
+                    `INSERT INTO sources (name, url, source_type, status, region_hint)
+                     VALUES ($1, $2, 'scrape', 'active', $3)
+                     ON CONFLICT (url) DO NOTHING`,
+                    [(hit.title || canonUrl).slice(0, 140), canonUrl, feed.center_name]
+                  );
+                  discoveredCount++;
+                }
+              }
+            } catch {
+              // skip unreachable/SSRF-blocked scout hits
+            }
+          }
+        }
+      }
+
+      await logPipelineEvent(this.pool, {
+        stage: 'scout',
+        level: 'info',
+        items_in: feedsRes.rows.length,
+        items_out: discoveredCount,
+        duration_ms: Date.now() - startMs,
+        message: `Autonomous scout registered ${discoveredCount} new sources`,
+      });
+      return discoveredCount;
+    });
+  }
+
+  async pollAllDueSources(forceAll = false): Promise<number> {
+    const res = await this.pool.query<SourceRow>(
+      `SELECT
+         id, name, url, source_type, miniflux_feed_id, status, is_verified_hub,
+         auto_tags, timezone_hint, region_hint,
+         CASE WHEN default_coords IS NOT NULL THEN ST_Y(default_coords::geometry) ELSE NULL END AS default_lat,
+         CASE WHEN default_coords IS NOT NULL THEN ST_X(default_coords::geometry) ELSE NULL END AS default_lng,
+         last_markdown_hash, consecutive_failures, empty_polls, poll_interval_mins
+       FROM sources
+       WHERE status = 'active'
+         AND source_type IN ('scrape', 'ical')
+         AND (
+           $1::boolean
+           OR last_polled_at IS NULL
+           OR last_polled_at <= NOW() - make_interval(mins => poll_interval_mins)
+         )
+       ORDER BY last_polled_at ASC NULLS FIRST
+       LIMIT 25`,
+      [forceAll]
+    );
+
+    for (const src of res.rows) {
+      src.timezone_hint = normalizeIanaTimezone(src.timezone_hint, 'America/Los_Angeles');
+      if (src.source_type === 'ical') {
+        await this.pollIcalSource(src);
+      } else if (src.source_type === 'scrape') {
+        await this.pollScrapeSource(src);
+      }
+    }
+
+    return res.rows.length;
+  }
+
+  /**
+   * Nightly 3:30 AM GC executing the exact 4 non-destructive maintenance SQL statements.
+   */
+  async runNightlyGc(): Promise<void> {
+    return this.trackJob(async () => {
+      const startMs = Date.now();
+      const delItems = await this.pool.query(
+        `DELETE FROM items i
+         WHERE i.expires_at < NOW() - INTERVAL '24 hours'
+           AND NOT EXISTS (SELECT 1 FROM bookmarks b WHERE b.item_id = i.id)
+           AND NOT EXISTS (SELECT 1 FROM feed_interactions fi WHERE fi.item_id = i.id AND fi.reaction IS NOT NULL)`
+      );
+
+      const trimRaw = await this.pool.query(
+        `UPDATE items i
+         SET raw_text = NULL
+         WHERE i.expires_at < NOW() - INTERVAL '24 hours'
+           AND i.raw_text IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM bookmarks b WHERE b.item_id = i.id)`
+      );
+
+      const delRules = await this.pool.query(
+        `DELETE FROM rule_verifications rv
+         WHERE NOT EXISTS (
+           SELECT 1
+           FROM feeds f, jsonb_array_elements(f.custom_rules) r
+           WHERE r->>'rule_hash' = rv.rule_hash
+         )`
+      );
+
+      const delSeen = await this.pool.query(
+        `DELETE FROM seen_urls
+         WHERE last_seen_at < NOW() - INTERVAL '365 days'
+           AND canonical_item_id IS NULL`
+      );
+
+      const delLogs = await this.pool.query(
+        `DELETE FROM pipeline_logs
+         WHERE created_at < NOW() - INTERVAL '7 days'`
+      );
+
+      await logPipelineEvent(this.pool, {
+        stage: 'gc',
+        level: 'info',
+        items_out: delItems.rowCount ?? 0,
+        duration_ms: Date.now() - startMs,
+        message: 'Nightly 3:30 AM GC completed',
+        details: {
+          deleted_items: delItems.rowCount ?? 0,
+          trimmed_raw_text: trimRaw.rowCount ?? 0,
+          deleted_orphan_rules: delRules.rowCount ?? 0,
+          deleted_stale_seen_urls: delSeen.rowCount ?? 0,
+          deleted_old_logs: delLogs.rowCount ?? 0,
+        },
+      });
+    });
+  }
+}

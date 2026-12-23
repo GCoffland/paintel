@@ -1,0 +1,114 @@
+# AGENTS.md — `paintel` Agent Knowledge Base & Architectural Invariants
+
+Read this file before modifying any code, SQL queries, OpenAPI schemas, background workers, UI components, or Debian packaging scripts in `paintel`.
+
+---
+
+## 1. Core Architectural Rules
+
+1. **Local Monorepo Build & Rootless `.deb` Output:**
+   - Develop, typecheck, and run `vitest` locally within this TypeScript monorepo.
+   - Packaging (`npm run build:deb` / `scripts/build-deb.sh`) uses standard `dpkg-deb --build --root-owner-group` (zero `sudo` or external Ruby/Go `fpm` tools) to build two self-contained Debian packages into `./dist-deb/`:
+     - `dist-deb/paintel-api_<ver>_amd64.deb`
+     - `dist-deb/paintel-web_<ver>_amd64.deb`
+2. **Non-Destructive PostgreSQL Operations (`PostGIS` + `pgvector`):**
+   - **NEVER** run `DROP TABLE`, `TRUNCATE`, role alterations, or `PUBLIC` permission changes in startup or migration paths.
+   - Keep `packages/api/src/db/pool.ts` (`verifyLiveSchemaNonDestructive`) strictly read-only/idempotent, and keep unit tests in `vitest` fast and 100% offline.
+   - Respect table check constraints on `items`:
+     - `chk_event_end_after_start`: `ends_at IS NULL OR starts_at IS NULL OR ends_at >= starts_at`
+     - `chk_rrule_requires_start`: `rrule IS NULL OR starts_at IS NOT NULL`
+     - `chk_non_event_no_schedule`: `entity_type = 'event' OR (starts_at IS NULL AND ends_at IS NULL AND rrule IS NULL AND rrule_until IS NULL)`
+     - `chk_price_non_negative`: `price IS NULL OR price >= 0`
+     - `media` items MUST always have `summary = NULL` (memes render image-only; put descriptive text in `attributes.vibe`).
+3. **Single-Chat-Model Ollama Discipline:**
+   - **NEVER mix two different chat model tags** across extraction, vision OCR, custom-rule verification, or tag backfill—doing so causes repeated model swaps in GPU memory. Always use the single configured `config.ollamaChatModel` (`OLLAMA_CHAT_MODEL`) alongside `config.ollamaEmbedModel` (`OLLAMA_EMBED_MODEL`, `1024-dim`).
+   - Only inspect `GET /api/ps` read-only (`OllamaService.getPs()`) to check loaded models and active `num_ctx`.
+4. **Strict Client / Backend Decoupling (`paintel-api` vs `paintel-web` & Mobile Clients):**
+   - `paintel-api` owns **100%** of PostgreSQL access, background workers, floating `rrule.js` calendar occurrence expansion, and Bayesian/Canopy ranking math, exposing `GET /openapi.json` (OpenAPI 3.1.0).
+   - `paintel-web` (and mobile clients) MUST hold **zero PostgreSQL credentials** and **zero duplicated `rrule` or Bayesian ranking math**.
+   - `packages/web` does not depend on `@paintel/shared`, `pg`, `rrule`, or `node-ical`. Whenever you add or modify a route or TypeBox schema in `packages/api`, run `npm run generate:openapi` to update `packages/api/openapi.json` and regenerate `packages/web/src/lib/api/openapi-types.ts`.
+
+---
+
+## 2. Critical Domain & Security Guardrails (Do Not Regress!)
+
+### A. Outbound SSRF Guard (`packages/api/src/security/ssrf-guard.ts`)
+- All direct external HTTP fetches made by `paintel-api` (`.ics` calendar downloads, `<head>` `<link rel="alternate">` RSS discovery probes, and flyer/meme image fetches) **MUST** go through `ssrfSafeFetch` / `ssrfSafeFetchImage` using native **`node:http` / `node:https`**.
+- **NEVER** replace `ssrfSafeFetch` with global `fetch()` or `undici`—`undici` ignores `http.Agent`, bypassing the DNS lookup hook!
+- Keep all 3 layers of IP validation intact:
+  1. **Pre-connect check** on `url.hostname` (stripping `[` `]` brackets) because Node's `net.connect` skips `options.lookup` whenever `net.isIP(host) !== 0` (and WHATWG `new URL()` normalizes decimal/hex/octal IPv4 literals like `http://2130706433/` to `127.0.0.1`).
+  2. **`Agent` `lookup` hook (`createSsrfLookupHook`)** validating **both** single address strings and Node 20/22+ `options.all === true` address arrays (`[{ address, family }]`), rejecting if *any* returned record is blocked.
+  3. **Manual `30x` redirect loop** (`maxRedirects = 3`), validating every `Location` hop.
+- Blocked ranges include `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`, `127.0.0.0/8`, `169.254.0.0/16`, `172.16.0.0/12`, `192.168.0.0/16`, `224.0.0.0/4`, `240.0.0.0/4`, `::/128`, `::1/128`, `fc00::/7`, `fe80::/10`, `::ffff:0:0/96`, `64:ff9b::/96` (NAT64), `2002::/16` (6to4), and `ff00::/8`.
+- `ssrfSafeFetchImage` enforces `8 MB` max stream size, `10s` timeout, and raster-only MIME types (`image/jpeg`, `image/png`, `image/webp`, `image/gif`, `image/avif`—never `image/svg+xml`).
+
+### B. URL Canonicalization, Reddit Thread Dedup & Hub Fragments (`packages/shared/src/canonicalize.ts`)
+- Unwrap Google Alerts `/url` wrappers (`url` or `q` param) and strip external `#fragment` unless `#item-*` or `#uid-*`.
+- **Reddit Thread Normalizer:** Force `www.reddit.com` and collapse `/r/<sub>/comments/<post_id>/...` to `/r/<sub_lower>/comments/<id_lower>` with `u.search = ''` so multiple indexed comments never duplicate cards. Exclude `*.reddit.com` and `redd.it` from 1-hop Firecrawl scrapes (`isRedditHost` guard).
+- **Hub Fragment Minting (`mintHubItemUrl`):** Validate `rrule` first (fail open to `null`), strip volatile title prefixes/suffixes (`SOLD OUT`, `CANCELLED`, `TONIGHT`, `NEW`, `RESCHEDULED`), and format `#item-event-<slug>-<YYYY-MM-DD>` in **`source.timezone_hint` local wall-clock date** (never UTC, which shifts evening local events to the next calendar day!).
+
+### C. `.ics` `UID` / `RECURRENCE-ID` Grouping & Floating `rrule.js` DST Math (`packages/shared/src/ical-grouping.ts`, `temporal.ts`, `packages/api/src/services/ical-parser.ts`)
+- `node-ical` stores `RECURRENCE-ID` overrides inside `ev.recurrences` under **two keys** (`YYYY-MM-DD` and full ISO) referencing the **same object**—always deduplicate via `new Set(Object.values(ev.recurrences))` in `ical-parser.ts`.
+- Group all `VEVENT`s by `UID` before DB lookup; mint `<source_url>#uid-<encodeURIComponent(UID)>` whenever `URL:` is missing, invalid, root `/`, matches `source.url`, or is shared by `> 1` distinct `UID`s.
+- **Exception `VEVENT` (`RECURRENCE-ID` present):** Never expire the master `VEVENT`! Add the exception's original `RECURRENCE-ID` UTC timestamp to master `attributes.exdates`; if `STATUS:CANCELLED`, expire `#uid-<UID>-rec-<RECURRENCE-ID>`; if rescheduled, emit a standalone one-off `event` (`rrule = null`).
+- **Floating `rrule.js` Expansion (`expandEventOccurrences`):** Always project `starts_at` and **every timestamp in `attributes.exdates`** through `item.timezone` (via Luxon) into floating `new Date(Date.UTC(Y, M - 1, D, h, m, s))` **without `tzid`** before calling `rruleSet.exdate()`, then map occurrences back through `item.timezone` to UTC instants.
+
+### D. 3-State Anti-Zombie Gate, Static-Hub Leases & Atomic Ratchet (`packages/shared/src/ratchet.ts`, `packages/api/src/workers/pipeline.ts`)
+- When Firecrawl `sha256(markdown) === source.last_markdown_hash`, renew rolling 35-day `expires_at` leases on unbounded recurring events and drain up to 10 unenriched stubs without re-running hub LLM extraction.
+- Always set `seen_urls.canonical_item_id = items.id` on primary inserts, `dHash` meme duplicates (`popcount` `5..59` and `<~> <= 4`), and cross-source event merges (`±1h` + `250m`, or `1500m` with `<=> < 0.08` when `approx_location = true`).
+- `atomicRatchetMerge`: pairs `(starts_at, ends_at, is_all_day)` atomically; caps non-system open attributes at `<= 8` (prioritizing `GUIDED_ATTRIBUTE_KEYS[entity_type]`, exempting `exdates`, `alternate_urls`, `approx_location`, `previous_price`, `status`, `vibe`); tracks price drops in `attributes.previous_price` (deleting on price increases); and computes `content_hash` **excluding `tags`** so tag backfills do not invalidate `rule_verifications`.
+
+### E. Ollama GBNF Schema & Embedding Prefixes (`packages/api/src/services/ollama.ts`, `packages/shared/src/bayesian.ts`)
+- `POST /api/chat`: `"think": false, "stream": false, "options": { "num_predict": 8192, "temperature": 0.1 }`. JSON schemas compiled to llama.cpp GBNF MUST use KV-array `attributes` (`[{"key": "...", "value": "..."}]`), `"additionalProperties": false`, zero `"maxLength" > 2000`, and `"maxItems": 0` when `allowedTagSlugs` is empty.
+- Exact embedding prefixes (`assertValidEmbeddingVector` asserts `dim === 1024` and `L2_norm > 1e-6` on all vectors):
+  - `feeds.seed_embedding`: `Instruct: Given a user interest profile, retrieve matching events, personals, listings, discussions, places, or media\nQuery: <comma-joined seed_topics>`
+  - `tags.tag_embedding`: `Instruct: Given a category definition, retrieve matching events, personals, listings, discussions, places, or media\nQuery: <tag.name> - <tag.definition>`
+  - `items.embedding` (**NO `Instruct:` prefix!**): `[<entity_type>] <title>. <summary ?? attributes.vibe ?? ''> Location: <location_name ?? 'N/A'>. Tags: <comma-joined tags> Attributes: <key=val pairs>`
+
+### F. Read-Time SQL, Bayesian Log-Odds & Canopy Transactions (`packages/api/src/services/feed-sql.ts`, `packages/api/src/app.ts`)
+- Negative keywords (`exclude_keywords`) MUST use `WITH excluded_fts AS MATERIALIZED (...)` + `AND NOT EXISTS (...)` so PostgreSQL evaluates the GIN exclusion bitmap once instead of scanning row-by-row.
+- Negative `z_base` is damped by learned positive prototypes via `CASE WHEN z_base >= 0.0 THEN z_base + z_pos ELSE z_base * exp(-z_pos) + z_pos END`.
+- `POST /api/feeds/:slug/items/:id/react` locks `SELECT id FROM feeds WHERE id = $1 FOR UPDATE`. Fresh votes (`old_reaction IS NULL`) merge into the highest-similarity same-polarity prototype `>= 0.80` (capping at `64` per polarity by evicting lowest `strength * exp(-age_days / 90.0)`). Vote edits or undos (`old_reaction !== NULL`) delete `feed_taste_prototypes` for that `feed_id` and replay remaining `feed_interactions` chronologically (`ORDER BY fi.updated_at ASC, fi.item_id ASC`).
+
+---
+
+## 3. Codebase Map
+
+- `packages/shared/src/types.ts` — Shared TypeBox schemas, guided attribute keys, system attribute set
+- `packages/shared/src/canonicalize.ts` — RFC 3986 + Google Alerts + Reddit URL normalizer, Windows-to-IANA TZID mapper, volatile affix stripper, local wall-clock `#item-` fragment minter
+- `packages/shared/src/ical-grouping.ts` — Pre-write `.ics` `UID` & `RECURRENCE-ID` grouping logic
+- `packages/shared/src/temporal.ts` — All-day inclusive clamping, recurring multi-week `ends_at` clamp, `expires_at` TTL rules, floating `Date.UTC` `rrule.js` + `exdate` expansion
+- `packages/shared/src/ratchet.ts` — `canOneHopEnrich`, `atomicRatchetMerge`, `enforceAttributeKeyCap`, tag-independent `computeItemContentHash`
+- `packages/shared/src/bayesian.ts` — Embedding prefixes, `L2_norm > 1e-6` assertion, Bayesian log-odds/sigmoid scorer, Canopy merge/eviction/replay
+- `packages/api/src/security/ssrf-guard.ts` — Native `node:http`/`https` outbound SSRF guard & raster MIME image fetcher
+- `packages/api/src/security/auth.ts` — Constant-time Bearer token & raw-Buffer `X-Miniflux-Signature` HMAC verifier
+- `packages/api/src/services/feed-sql.ts` — Dynamic parameterized SQL compiler for Feed Stream, Alerts (`z_jitter = 0` + 5% price-drop re-alert), Calendar Grid, and 8-stage Filter Funnel
+- `packages/api/src/services/{ollama,nominatim,image-dhash,ical-parser,external-clients}.ts` — Service adapters (`p-limit(1)` + `2000ms` Nominatim geocache mutex, `10s` SearXNG throttle, `sharp` 9x8 `dHash`)
+- `packages/api/src/workers/{pipeline,pipeline-helpers,scheduler}.ts` — Ingestion engine, 3-state lookup, `syncFeedRules`, `backfillTagRetroactive`, autonomous scout, hourly reconciler/self-healer, nightly 3:30 AM GC
+- `packages/api/src/{app,index,export-openapi}.ts` — Fastify OpenAPI 3.1 server, daemon entrypoint, and build-time `openapi.json` exporter
+- `packages/web/src/lib/api/{openapi-types,client}.ts` — Generated OpenAPI 3.1 TypeScript definitions and typed fetch client
+- `packages/web/src/lib/{ui-helpers,url-state}.ts` — Pure form coercion, tag filtering, post-type metadata, and SvelteKit URL state helpers
+- `packages/web/src/routes/**` — SSR-preloaded SvelteKit routes (`/feeds/[slug]`, `/feeds/new`, `/calendar`, `/map`, `/bookmarks`, `/tags`, `/sources`, `/health`) and `/api/[...path]` server-side Bearer proxy
+- `packages/web/src/lib/components/*.svelte` — Svelte 5 runes UI components (`ItemCard`, `CalendarView`, `MapView`, `FunnelAndFeedBuilder`, `TagMultiSelect`, `InfoTooltip`, `BookmarksView`, `TagsAndSourcesView`, `SystemHealthView`)
+- `scripts/build-deb.sh`, `packaging/paintel-{api,web}/`, & `.github/workflows/apt-repo.yml` — Rootless `.deb` staging (`< 95 MB` guard), `DEBIAN/conffiles`, `DEBIAN/postinst` `CHANGE_ME` guard, and signed SHA512 GitHub Pages `gh-pages` APT repository workflow
+
+---
+
+## 4. Mandatory Workflow & Verification Checklist for Future Changes
+
+1. **Test-Driven Changes:** Add or update unit/integration tests in `packages/*/test/*.test.ts` first, watch the test fail (`npx vitest run <file>`), then implement minimal code to pass.
+2. **Regenerate OpenAPI Types After API Schema Edits:**
+   ```bash
+   npm run build:api && npm run generate:openapi
+   ```
+3. **Full Quality Gate Before Committing or Packaging:**
+   ```bash
+   npm test
+   npm run typecheck
+   npm run build
+   npm run build:deb
+   ```
+4. **Verify `.deb` Archive Integrity When Touching `packaging/` or `dependencies`:**
+   - Check `dpkg-deb -I dist-deb/paintel-api_<ver>_amd64.deb` and `paintel-web_<ver>_amd64.deb`.
+   - Confirm `DEBIAN/conffiles` lists `/etc/paintel/paintel-<svc>.env` with a leading `/`.
+   - Confirm `DEBIAN/{postinst,prerm,postrm}` pass `sh -n` and retain mode `0755` with the `CHANGE_ME` first-install guard.

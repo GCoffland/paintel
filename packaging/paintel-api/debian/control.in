@@ -1,0 +1,14 @@
+Package: paintel-api
+Version: @DEB_VERSION@
+Section: web
+Priority: optional
+Architecture: @DEB_ARCH@
+Depends: nodejs (>= 20.0.0), ca-certificates, adduser, libc6 (>= @MIN_GLIBC@)
+Installed-Size: @INSTALLED_SIZE@
+Maintainer: paintel maintainers <noreply@users.noreply.github.com>
+Homepage: https://github.com/GCoffland/paintel
+Description: Personal World-Model & Standing-Query Engine REST/OpenAPI Backend
+ Headless Fastify OpenAPI 3.1 backend and background ingestion workers for
+ paintel, integrating PostGIS + pgvector, Ollama inference, Firecrawl,
+ SearXNG, Miniflux RSS webhooks, iCal UID/RRULE expansion, and Bayesian
+ Canopy taste prototype ranking.

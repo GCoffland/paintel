@@ -1,0 +1,195 @@
+name: Build & Publish Debian APT Repository
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: apt-repo-gh-pages
+  cancel-in-progress: false
+
+jobs:
+  publish-apt:
+    name: Build .deb Packages & Publish Signed gh-pages APT Repo
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Verify APT_GPG_PRIVATE_KEY Secret Is Configured
+        env:
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+        run: |
+          if [ -z "${APT_GPG_PRIVATE_KEY}" ]; then
+            cat >&2 <<'EOF'
+          ERROR: Missing required GitHub Actions secret `APT_GPG_PRIVATE_KEY`.
+
+          To set up cryptographic signing for your GitHub Pages APT repository:
+            1. Generate a dedicated GPG signing key locally:
+                 gpg --batch --passphrase '' --quick-generate-key "paintel APT Repo <noreply@users.noreply.github.com>" ed25519 sign 0
+            2. Export the ASCII-armored private key:
+                 gpg --armor --export-secret-keys "paintel APT Repo"
+            3. Add it to GitHub -> Settings -> Secrets and variables -> Actions -> New repository secret:
+                 Name:  APT_GPG_PRIVATE_KEY
+                 Value: <paste ASCII-armored GPG private key output>
+               (If your key uses a passphrase, also add `APT_GPG_PASSPHRASE`.)
+          EOF
+            exit 1
+          fi
+
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set Up Node.js 22 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install Debian Packaging & APT Signing Utilities
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            apt-utils \
+            dpkg-dev \
+            gnupg \
+            binutils \
+            file
+
+      - name: Install Dependencies, Test, and Typecheck
+        run: |
+          npm ci --no-audit --no-fund
+          npm test
+          npm run typecheck
+
+      - name: Build Self-Contained .deb Packages
+        run: |
+          bash scripts/build-deb.sh
+
+      - name: Stage Incremental APT Repository (Retain Latest 2 Versions per Package)
+        run: |
+          set -euo pipefail
+          APT_STAGE="${RUNNER_TEMP}/apt-repo-stage"
+          rm -rf "${APT_STAGE}"
+          mkdir -p "${APT_STAGE}"
+
+          # 1. Fetch existing .deb artifacts from remote gh-pages branch if present
+          if git ls-remote --exit-code --heads origin gh-pages >/dev/null 2>&1; then
+            echo "[apt-repo] Fetching existing .deb packages from origin/gh-pages..."
+            git fetch --depth=1 origin gh-pages
+            git --work-tree="${APT_STAGE}" checkout FETCH_HEAD -- '*.deb' 2>/dev/null || true
+            rm -rf "${APT_STAGE}/.git"
+          else
+            echo "[apt-repo] No existing gh-pages branch found; initializing fresh APT pool."
+          fi
+
+          # 2. Overlay newly built .deb packages
+          cp -f ./dist-deb/*.deb "${APT_STAGE}/"
+
+          # 3. Prune older versions per (Package, Architecture) using exact dpkg version comparison,
+          #    retaining ONLY the latest 2 versions of each package.
+          python3 - "${APT_STAGE}" <<'PY'
+          import functools
+          import glob
+          import os
+          import subprocess
+          import sys
+          from collections import defaultdict
+
+          stage_dir = sys.argv[1]
+          groups = defaultdict(list)
+
+          for deb_path in sorted(glob.glob(os.path.join(stage_dir, '*.deb'))):
+              pkg = subprocess.check_output(['dpkg-deb', '-f', deb_path, 'Package'], text=True).strip()
+              ver = subprocess.check_output(['dpkg-deb', '-f', deb_path, 'Version'], text=True).strip()
+              arch = subprocess.check_output(['dpkg-deb', '-f', deb_path, 'Architecture'], text=True).strip()
+              groups[(pkg, arch)].append((ver, deb_path))
+
+          def cmp_dpkg_ver(a, b):
+              va, vb = a[0], b[0]
+              if va == vb:
+                  return 0
+              lt = subprocess.run(['dpkg', '--compare-versions', va, 'lt', vb]).returncode == 0
+              return -1 if lt else 1
+
+          for (pkg, arch), entries in sorted(groups.items()):
+              # Deduplicate identical versions (keep newest file on disk) and sort ascending by dpkg version
+              by_ver = {ver: path for ver, path in entries}
+              ordered = sorted(by_ver.items(), key=functools.cmp_to_key(cmp_dpkg_ver))
+              keep = ordered[-2:]
+              keep_paths = {path for _, path in keep}
+              for _, path in entries:
+                  if path not in keep_paths and os.path.exists(path):
+                      print(f"[apt-repo] Pruning superseded package: {os.path.basename(path)}")
+                      os.remove(path)
+              print(f"[apt-repo] Retaining {pkg} ({arch}): {[os.path.basename(p) for _, p in keep]}")
+          PY
+
+      - name: Generate & Sign SHA512 Flat APT Metadata (Debian 12/13 sqv/gpgv Compatible)
+        env:
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+          APT_GPG_PASSPHRASE: ${{ secrets.APT_GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          APT_STAGE="${RUNNER_TEMP}/apt-repo-stage"
+          export GNUPGHOME="$(mktemp -d)"
+          chmod 700 "${GNUPGHOME}"
+          trap 'rm -rf "${GNUPGHOME}"' EXIT
+
+          printf '%s\n' "${APT_GPG_PRIVATE_KEY}" | gpg --batch --yes --no-tty --import
+
+          GPG_SIGN_ARGS=(--batch --yes --no-tty --digest-algo SHA512)
+          if [ -n "${APT_GPG_PASSPHRASE:-}" ]; then
+            PASS_FILE="${GNUPGHOME}/passphrase.txt"
+            (umask 077 && printf '%s' "${APT_GPG_PASSPHRASE}" > "${PASS_FILE}")
+            GPG_SIGN_ARGS+=(--pinentry-mode loopback --passphrase-file "${PASS_FILE}")
+          fi
+
+          cd "${APT_STAGE}"
+          rm -f Packages Packages.gz Release Release.gpg InRelease pubkey.gpg .nojekyll
+
+          # 1. Flat APT Package & Release indices
+          apt-ftparchive packages . > Packages
+          gzip -k -f Packages
+
+          apt-ftparchive \
+            -o "APT::FTPArchive::Release::Origin=${GITHUB_REPOSITORY}" \
+            -o "APT::FTPArchive::Release::Label=${GITHUB_REPOSITORY}" \
+            -o "APT::FTPArchive::Release::Suite=stable" \
+            -o "APT::FTPArchive::Release::Codename=stable" \
+            -o "APT::FTPArchive::Release::Architectures=amd64 all" \
+            release . > Release
+
+          # 2. Cryptographic SHA512 signatures (InRelease + Release.gpg)
+          gpg "${GPG_SIGN_ARGS[@]}" --clearsign -o InRelease Release
+          gpg "${GPG_SIGN_ARGS[@]}" -abs -o Release.gpg Release
+
+          # 3. Raw binary dearmored public keyring (no gnupg required on target Debian LXCs)
+          gpg --batch --yes --no-tty --export > pubkey.gpg
+          test -s pubkey.gpg
+
+          # 4. Self-verify signatures before publishing & disable GitHub Pages Jekyll filtering
+          gpg --batch --no-tty --verify InRelease
+          gpg --batch --no-tty --verify Release.gpg Release
+          : > .nojekyll
+
+          echo "[apt-repo] Staged APT repository contents:"
+          ls -lh "${APT_STAGE}"
+
+      - name: Publish Zero-Bloat Orphan Commit to gh-pages
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          APT_STAGE="${RUNNER_TEMP}/apt-repo-stage"
+          cd "${APT_STAGE}"
+
+          git init -b gh-pages
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "chore(apt): publish APT repository (${GITHUB_REF_NAME} @ ${GITHUB_SHA::7})"
+          git push --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/gh-pages

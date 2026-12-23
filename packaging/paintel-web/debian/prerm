@@ -1,0 +1,18 @@
+#!/bin/sh
+set -e
+
+case "$1" in
+  remove)
+    if [ -d /run/systemd/system ]; then
+      systemctl stop paintel-web.service || true
+      systemctl disable paintel-web.service || true
+    fi
+    ;;
+  upgrade|deconfigure)
+    if [ -d /run/systemd/system ]; then
+      systemctl stop paintel-web.service || true
+    fi
+    ;;
+esac
+
+exit 0

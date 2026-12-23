@@ -1,0 +1,13 @@
+#!/bin/sh
+set -e
+
+if [ -d /run/systemd/system ]; then
+  systemctl daemon-reload || true
+fi
+
+if [ "$1" = "purge" ]; then
+  rm -f /etc/paintel/paintel-api.env
+  rmdir --ignore-fail-on-non-empty /etc/paintel 2>/dev/null || true
+fi
+
+exit 0

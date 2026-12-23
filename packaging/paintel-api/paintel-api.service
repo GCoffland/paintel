@@ -1,0 +1,24 @@
+[Unit]
+Description=paintel-api — Personal World-Model & Standing-Query Engine Backend
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=paintel
+Group=paintel
+Environment=NODE_ENV=production
+EnvironmentFile=/etc/paintel/paintel-api.env
+WorkingDirectory=/opt/paintel-api
+ExecStart=/usr/bin/node /opt/paintel-api/dist/index.js
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+KillMode=mixed
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+SyslogIdentifier=paintel-api
+
+[Install]
+WantedBy=multi-user.target
