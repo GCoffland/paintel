@@ -23,7 +23,7 @@
 - **7-Entity Standing Queries:** Combines fast SQL 4W hard predicates (entity types, boolean semantic tags, materialized GIN full-text positive/negative keywords, PostGIS `ST_DWithin` radius + remote toggle, price guards, and temporal recency/calendar windows) with asynchronous LLM standing rules (`strict` or `permissive`).
 - **Bayesian Log-Odds & Canopy Taste Learning:** Hold-click or right-click reaction popovers (`Love +2.0`, `Like +1.0`, `Kinda into it +0.5`, `Just dismiss`, `Less like this -1.0`, `Veto vibe -4.0`) train up to 64 L2-normalized positive/negative Canopy prototypes per feed with age-decayed eviction and deterministic chronological replay on vote edits.
 - **Anti-Zombie & Ratchet Ingestion:** Single-join 3-state `seen_urls` gate, static-hub 35-day `RRULE` rolling lease renewal, 1-hop leaf enrichment, `sharp` 64-bit `dHash` HNSW meme deduplication, cross-source event merging (`±1h` + `250m`), and price-drop tracking (`attributes.previous_price`).
-- **DST-Safe Server-Side Calendar & `.ics` Grouping:** Pre-write `UID` / `RECURRENCE-ID` `.ics` grouping with Windows-to-IANA `TZID` normalization and floating `Date.UTC` `rrule.js` expansion preserving local wall-clock times and `EXDATE` exclusions across DST transitions.
+- **DST-Safe Server-Side Calendar, CARTO Dark Map & URL-Driven SvelteKit UI:** Pre-write `UID` / `RECURRENCE-ID` `.ics` grouping with Windows-to-IANA `TZID` normalization and floating `Date.UTC` `rrule.js` expansion across DST transitions; SSR-preloaded SvelteKit URL routing (`/feeds/[slug]`, `/calendar`, `/map`, `/bookmarks`, `/tags`, `/sources`, `/health`) with CARTO Dark Matter hotspot map tiles and progressive-disclosure feed builder tooltips.
 - **Outbound SSRF Guard:** Direct `.ics`, `<head>` RSS discovery, and raster image fetches (`8 MB` cap, `10s` timeout) run over native `node:http` / `node:https` blocking private/reserved IPv4 & IPv6 transition prefixes (`::ffff:0:0/96`, `64:ff9b::/96`, `2002::/16`) before connect, inside DNS `options.all` lookup hooks, and across every `30x` redirect.
 
 ---
@@ -32,6 +32,8 @@
 
 ```text
 .
+├── .github/workflows/
+│   └── apt-repo.yml           # Automated .deb CI build & SHA512-signed GitHub Pages (gh-pages) APT publisher
 ├── AGENTS.md                  # Architecture invariants & developer guidelines for coding agents
 ├── README.md                  # Setup, development, packaging, and deployment documentation
 ├── package.json               # Root workspace scripts (build, typecheck, test, generate:openapi, build:deb)
@@ -40,14 +42,14 @@
 │   │                          #   floating rrule.js DST expansion, Atomic Ratchet merge, Bayesian/Canopy math
 │   ├── api/                   # @paintel/api: Fastify OpenAPI 3.1 server, SSRF guard, dynamic SQL compiler,
 │   │                          #   Ollama/Firecrawl/Miniflux/SearXNG/Nominatim/ntfy clients, croner workers
-│   └── web/                   # @paintel/web: SvelteKit (adapter-node) dark-mode UI consuming generated
-│                              #   OpenAPI 3.1 TypeScript client via server-side Bearer proxy
+│   └── web/                   # @paintel/web: Svelte 5 / SvelteKit (adapter-node) dark-mode UI consuming
+│                              #   generated OpenAPI 3.1 TypeScript client via server-side Bearer proxy
 ├── packaging/
 │   ├── paintel-api/           # systemd unit, /etc/paintel/paintel-api.env template, DEBIAN/{control.in,conffiles,postinst,prerm,postrm}
 │   └── paintel-web/           # systemd unit, /etc/paintel/paintel-web.env template, DEBIAN/{control.in,conffiles,postinst,prerm,postrm}
 ├── scripts/
 │   ├── install-build-deps.sh  # Idempotent build prerequisite installer (Node 22+, dpkg-dev, binutils)
-│   └── build-deb.sh           # Rootless deterministic .deb packager outputting ./dist-deb/*.deb + Packages.gz
+│   └── build-deb.sh           # Rootless deterministic .deb packager (independent api/web versions, <95 MB guard)
 └── dist-deb/                  # Generated .deb packages & flat APT repository index (gitignored)
 ```
 
@@ -95,7 +97,7 @@ npm run build:deb
 
 Target Debian 12/13 or Ubuntu 24.04 servers and LXCs only require Node.js $\ge 20$ (`Depends: nodejs (>= 20.0.0), ca-certificates, adduser`). No `npm`, `git`, or compilers are required in production.
 
-> **First-Install `CHANGE_ME` Safety Guard:** Both packages install placeholder `CHANGE_ME` values in `/etc/paintel/paintel-*.env` (registered in `DEBIAN/conffiles`). On initial install, `postinst` creates the `paintel` system user, sets `.env` permissions to `root:paintel` (`0640`), enables the `systemd` unit, prints configuration instructions, and exits `0` without starting an unconfigured service. On subsequent `apt upgrade` runs (once `CHANGE_ME` has been replaced), `dpkg` preserves your `.env` secrets and restarts the service automatically.
+> **First-Install `CHANGE_ME` Safety Guard:** Both packages install placeholder `CHANGE_ME` values in `/etc/paintel/paintel-*.env` (registered in `DEBIAN/conffiles`). On initial install, `postinst` creates the `paintel` system user, sets `.env` permissions to `root:paintel` (`0640`), enables the `systemd` unit, checks active non-comment `KEY=VALUE` assignments (`grep -Eq '^[[:space:]]*[^#[:space:]][^=]*=.*CHANGE_ME'`), prints configuration instructions, and exits `0` without starting an unconfigured service. On subsequent `apt upgrade` runs (once active `CHANGE_ME` assignments have been replaced—even if `#` comments still mention `CHANGE_ME`), `dpkg` preserves your `.env` secrets and restarts the service automatically.
 
 ### APT Installation (GitHub Pages Repository)
 
@@ -125,7 +127,7 @@ apt-get install -y paintel-web
 #### A. Install `paintel-api` (`:4000`)
 
 ```bash
-apt install ./paintel-api_0.1.1-1_amd64.deb
+apt install ./dist-deb/paintel-api_0.1.2-1_amd64.deb
 $EDITOR /etc/paintel/paintel-api.env
 systemctl start paintel-api
 systemctl status paintel-api
@@ -146,7 +148,7 @@ In Miniflux (`Settings -> Integrations -> Webhook`):
 #### B. Install `paintel-web` (`:3000`)
 
 ```bash
-apt install ./paintel-web_0.1.3-1_amd64.deb
+apt install ./dist-deb/paintel-web_0.1.4-1_amd64.deb
 $EDITOR /etc/paintel/paintel-web.env
 systemctl start paintel-web
 systemctl status paintel-web
