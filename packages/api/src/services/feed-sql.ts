@@ -34,6 +34,43 @@ export interface CompiledSql {
   values: unknown[];
 }
 
+/**
+ * Verifies that every parameter $1..$N in values[] is referenced in sql (preventing
+ * PostgreSQL 42P18 "could not determine data type of parameter $N") and that every
+ * $N occurrence in sql carries an explicit PostgreSQL ::type cast.
+ */
+export function assertValidParameterizedSql(
+  sql: string,
+  values: readonly unknown[] = []
+): void {
+  const stripped = sql.replace(/'([^']|'')*'/g, "''");
+  const seenIndices = new Set<number>();
+  const placeholderRe = /\$(\d+)(::[a-zA-Z_][a-zA-Z0-9_()[\]]*)?/g;
+  let match: RegExpExecArray | null;
+  while ((match = placeholderRe.exec(stripped)) !== null) {
+    const idx = Number(match[1]);
+    const cast = match[2];
+    if (idx < 1 || idx > values.length) {
+      throw new Error(
+        `SQL placeholder $${idx} out of bounds for values length ${values.length}`
+      );
+    }
+    if (!cast) {
+      throw new Error(
+        `SQL placeholder $${idx} is missing an explicit PostgreSQL ::type cast`
+      );
+    }
+    seenIndices.add(idx);
+  }
+  for (let i = 1; i <= values.length; i++) {
+    if (!seenIndices.has(i)) {
+      throw new Error(
+        `Bound SQL parameter $${i} is not referenced in query text (values length ${values.length})`
+      );
+    }
+  }
+}
+
 const FTS_DOC_EXPR_I =
   "to_tsvector('simple'::regconfig, coalesce(i.title, '') || ' ' || coalesce(i.summary, '') || ' ' || coalesce(i.location_name, '') || ' ' || coalesce(i.raw_text, ''))";
 const FTS_DOC_EXPR_RAW =
@@ -82,7 +119,8 @@ function buildHardFilterFragments(
   feed: FeedRowForQuery,
   asOfParam: string,
   feedIdParam: string,
-  addParam: (v: unknown) => string
+  addParam: (v: unknown) => string,
+  options?: { includeTemporalStream?: boolean }
 ): FilterFragments {
   // 1. Live & Interaction Guard
   const liveAndInteractionPred = `(i.expires_at IS NULL OR i.expires_at > ${asOfParam}::timestamptz) AND NOT COALESCE(fi.is_dismissed, FALSE) AND COALESCE(fi.reaction, '') NOT IN ('dislike', 'veto')`;
@@ -138,7 +176,7 @@ function buildHardFilterFragments(
   if (feed.center_wkt && feed.radius_miles !== null && feed.radius_miles > 0) {
     const centerParam = addParam(feed.center_wkt);
     const metersParam = addParam(Number(feed.radius_miles) * 1609.344);
-    const within = `ST_DWithin(i.location_coords, ST_GeogFromText(${centerParam}::text), ${metersParam}::float8)`;
+    const within = `ST_DWithin(i.location_coords, ST_GeogFromText(${centerParam}::text)::geography, ${metersParam}::float8)`;
     geoPred = feed.include_remote ? `(${within} OR i.is_remote)` : within;
   } else if (!feed.include_remote) {
     geoPred = `NOT i.is_remote`;
@@ -154,9 +192,11 @@ function buildHardFilterFragments(
     pricePred = `(i.is_free OR (i.price IS NOT NULL AND (${maxPriceParam}::numeric IS NULL OR i.price <= ${maxPriceParam}::numeric)) OR (i.price IS NULL AND (${allowUnpricedParam}::boolean OR i.entity_type NOT IN ('event', 'listing'))))`;
   }
 
-  // 6. Temporal (Stream & Alerts)
-  const maxAgeParam = addParam(feed.max_age_days);
-  const temporalStreamPred = `CASE
+  // 6. Temporal (Stream & Alerts — only allocate maxAgeParam when predicate is emitted!)
+  let temporalStreamPred = 'TRUE';
+  if (options?.includeTemporalStream !== false) {
+    const maxAgeParam = addParam(feed.max_age_days);
+    temporalStreamPred = `CASE
     WHEN i.entity_type = 'event' THEN (
       COALESCE(i.ends_at, i.starts_at + CASE WHEN i.is_all_day THEN INTERVAL '24 hours' ELSE INTERVAL '3 hours' END) >= ${asOfParam}::timestamptz
       OR (i.rrule IS NOT NULL AND (i.rrule_until IS NULL OR i.rrule_until >= ${asOfParam}::timestamptz))
@@ -165,6 +205,7 @@ function buildHardFilterFragments(
     WHEN i.entity_type = 'place' THEN TRUE
     ELSE (${maxAgeParam}::int IS NULL OR i.published_at >= ${asOfParam}::timestamptz - make_interval(days => ${maxAgeParam}::int))
   END`;
+  }
 
   // 7. Custom Rules LATERAL join
   const rulesJsonParam = addParam(JSON.stringify(feed.custom_rules ?? []));
@@ -270,7 +311,7 @@ export function compileFeedStreamSql(input: CompileFeedStreamInput): CompiledSql
   let distanceMilesExpr = 'NULL::float8';
   if (input.feed.center_wkt) {
     const distCenterParam = addParam(input.feed.center_wkt);
-    distanceMilesExpr = `CASE WHEN i.location_coords IS NOT NULL THEN ST_Distance(i.location_coords, ST_GeogFromText(${distCenterParam}::text)) / 1609.344 ELSE NULL END`;
+    distanceMilesExpr = `CASE WHEN i.location_coords IS NOT NULL THEN ST_Distance(i.location_coords, ST_GeogFromText(${distCenterParam}::text)::geography) / 1609.344 ELSE NULL END`;
   }
 
   const limitParam = addParam(input.limit);
@@ -365,6 +406,7 @@ WHERE TRUE${alertWhereAddon}
 ORDER BY scored.probability DESC, scored.id DESC
 LIMIT ${limitParam}::int OFFSET ${offsetParam}::int`;
 
+  assertValidParameterizedSql(sql, values);
   return { sql, values };
 }
 
@@ -385,11 +427,13 @@ export function compileCalendarEventsSql(input: CompileCalendarInput): CompiledS
 
   const feedIdParam = addParam(input.feed.id);
   const asOfParam = addParam(input.asOfTs);
-  const frags = buildHardFilterFragments(input.feed, asOfParam, feedIdParam, addParam);
+  const frags = buildHardFilterFragments(input.feed, asOfParam, feedIdParam, addParam, {
+    includeTemporalStream: Boolean(input.unscheduledOnly),
+  });
 
   let temporalPred: string;
   if (input.unscheduledOnly) {
-    temporalPred = `i.entity_type = 'event' AND i.starts_at IS NULL`;
+    temporalPred = `i.entity_type = 'event' AND i.starts_at IS NULL AND (${frags.temporalStreamPred})`;
   } else {
     const viewStartParam = addParam(input.viewStart);
     const viewEndParam = addParam(input.viewEnd);
@@ -428,6 +472,7 @@ LEFT JOIN feed_interactions fi ON fi.feed_id = ${feedIdParam}::int AND fi.item_i
 LEFT JOIN bookmarks b ON b.item_id = i.id
 ${frags.customRulesJoinSql}
 WHERE ${frags.liveAndInteractionPred}
+  AND ${frags.typesPred}
   AND ${frags.tagsPred}
   AND ${frags.keywordsPred}
   AND ${frags.geoPred}
@@ -437,6 +482,7 @@ WHERE ${frags.liveAndInteractionPred}
 ORDER BY i.starts_at ASC NULLS LAST, i.id DESC
 LIMIT 300`;
 
+  assertValidParameterizedSql(sql, values);
   return { sql, values };
 }
 
@@ -478,5 +524,6 @@ LEFT JOIN feed_interactions fi ON fi.feed_id = ${feedIdParam}::int AND fi.item_i
 ${frags.customRulesJoinSql}
 WHERE ${c1}`;
 
+  assertValidParameterizedSql(sql, values);
   return { sql, values };
 }

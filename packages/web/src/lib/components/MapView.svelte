@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import 'leaflet/dist/leaflet.css';
-  import { type MapPin, type MapResponse } from '$lib/api/client.js';
+  import type { MapPin, MapResponse } from '$lib/api/client.js';
+  import { DEFAULT_MAP_TILE_CONFIG } from '$lib/map-config.js';
 
   interface Props {
     feedSlug: string;
@@ -121,10 +122,7 @@
         center: [39.8283, -98.5795],
         zoom: 4,
       });
-      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-        attribution: '&copy; OpenStreetMap contributors',
-        maxZoom: 19,
-      }).addTo(mapInstance);
+      L.tileLayer(DEFAULT_MAP_TILE_CONFIG.url, DEFAULT_MAP_TILE_CONFIG.options).addTo(mapInstance);
       layerGroup = L.layerGroup().addTo(mapInstance);
       renderLayers();
     })();

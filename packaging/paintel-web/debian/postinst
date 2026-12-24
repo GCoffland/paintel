@@ -17,7 +17,7 @@ case "$1" in
       systemctl enable paintel-web.service >/dev/null 2>&1 || true
     fi
 
-    if [ -f /etc/paintel/paintel-web.env ] && grep -q "CHANGE_ME" /etc/paintel/paintel-web.env; then
+    if [ -f /etc/paintel/paintel-web.env ] && grep -Eq '^[[:space:]]*[^#[:space:]][^=]*=.*CHANGE_ME' /etc/paintel/paintel-web.env; then
       echo "Package installed. Configure /etc/paintel/paintel-web.env and run: systemctl start paintel-web"
       exit 0
     fi

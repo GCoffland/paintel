@@ -153,13 +153,17 @@ textarea:focus {
   font-weight: 700;
 }
 
-/* Dark-mode OpenStreetMap Leaflet tile filter */
-.paintel-dark-tiles .leaflet-tile-pane {
-  filter: invert(100%) hue-rotate(180deg) brightness(92%) contrast(92%);
-}
+/* Native dark-mode CARTO Dark Matter Leaflet container & popups */
 .leaflet-container {
   background: #0b0f16 !important;
   font-family: inherit !important;
+}
+.leaflet-control-attribution {
+  background: rgba(14, 19, 26, 0.82) !important;
+  color: var(--text-secondary) !important;
+}
+.leaflet-control-attribution a {
+  color: var(--accent) !important;
 }
 .leaflet-popup-content-wrapper,
 .leaflet-popup-tip {

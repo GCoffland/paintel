@@ -107,7 +107,7 @@ export class NominatimGeocoder {
          CASE WHEN coords IS NOT NULL THEN ST_X(coords::geometry) ELSE NULL END AS lng,
          retry_after
        FROM geocache
-       WHERE address_key = $1`,
+       WHERE address_key = $1::text`,
       [addressKey]
     );
 
@@ -177,7 +177,7 @@ export class NominatimGeocoder {
       if (!Array.isArray(results) || results.length === 0) {
         await this.pool.query(
           `INSERT INTO geocache (address_key, formatted_address, coords, retry_after)
-           VALUES ($1, NULL, NULL, NOW() + INTERVAL '30 days')
+           VALUES ($1::text, NULL, NULL, NOW() + INTERVAL '30 days')
            ON CONFLICT (address_key) DO UPDATE
              SET coords = NULL, retry_after = NOW() + INTERVAL '30 days'`,
           [addressKey]
@@ -195,7 +195,7 @@ export class NominatimGeocoder {
       const wkt = `POINT(${lng} ${lat})`;
       await this.pool.query(
         `INSERT INTO geocache (address_key, formatted_address, coords, retry_after)
-         VALUES ($1, $2, ST_GeogFromText($3), NULL)
+         VALUES ($1::text, $2::text, ST_GeogFromText($3::text)::geography, NULL)
          ON CONFLICT (address_key) DO UPDATE
            SET formatted_address = EXCLUDED.formatted_address,
                coords = EXCLUDED.coords,

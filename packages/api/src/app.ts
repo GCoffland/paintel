@@ -157,7 +157,7 @@ async function loadFeedAndPrototypesBySlug(
        seed_embedding::text AS seed_embedding_literal,
        custom_rules, push_notify, push_min_prob
      FROM feeds
-     WHERE slug = $1`,
+     WHERE slug = $1::text`,
     [slug]
   );
   if (res.rows.length === 0) return null;
@@ -170,12 +170,12 @@ async function loadFeedAndPrototypesBySlug(
   }>(
     `(SELECT polarity, strength, prototype::text AS proto_text
       FROM feed_taste_prototypes
-      WHERE feed_id = $1 AND polarity = 1
+      WHERE feed_id = $1::int AND polarity = 1
       ORDER BY strength DESC LIMIT 16)
      UNION ALL
      (SELECT polarity, strength, prototype::text AS proto_text
       FROM feed_taste_prototypes
-      WHERE feed_id = $1 AND polarity = -1
+      WHERE feed_id = $1::int AND polarity = -1
       ORDER BY strength DESC LIMIT 16)`,
     [r.id]
   );
@@ -267,7 +267,7 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
       info: {
         title: 'paintel-api',
         description: 'Personal World-Model & Standing-Query Engine REST API',
-        version: '0.1.1',
+        version: '0.1.2',
       },
       components: {
         securitySchemes: {
@@ -406,7 +406,7 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
 
       return {
         status: pgOk && ollamaOk ? ('ok' as const) : ('degraded' as const),
-        version: '0.1.1',
+        version: '0.1.2',
         timestamp: new Date().toISOString(),
         services: {
           postgres: { ok: pgOk, latency_ms: pgLatency, detail: pgDetail },
@@ -561,12 +561,12 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
            seed_topics, seed_embedding, custom_rules, auto_scout,
            push_notify, push_min_prob, is_active
          ) VALUES (
-           $1, $2, $3::text[], $4::text[], $5::text[], $6::text[],
+           $1::text, $2::text, $3::text[], $4::text[], $5::text[], $6::text[],
            $7::text[], $8::text[], $9::text[],
-           $10, CASE WHEN $11::text IS NOT NULL THEN ST_GeogFromText($11::text) ELSE NULL END, $12, $13,
-           $14, $15, $16, $17,
-           $18::text[], $19::halfvec(1024), $20::jsonb, $21,
-           $22, $23, $24
+           $10::text, CASE WHEN $11::text IS NOT NULL THEN ST_GeogFromText($11::text)::geography ELSE NULL::geography END, $12::numeric, $13::boolean,
+           $14::numeric, $15::boolean, $16::boolean, $17::int,
+           $18::text[], $19::halfvec(1024), $20::jsonb, $21::boolean,
+           $22::boolean, $23::numeric, $24::boolean
          )
          RETURNING *,
            (seed_embedding IS NOT NULL) AS has_seed_embedding,
@@ -663,7 +663,7 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
 
       const res = await pool.query(
         `UPDATE feeds SET
-           name = $2,
+           name = $2::text,
            allowed_types = COALESCE($3::text[], allowed_types),
            require_all_tags = COALESCE($4::text[], require_all_tags),
            require_any_tags = COALESCE($5::text[], require_any_tags),
@@ -671,22 +671,22 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
            require_any_keywords = COALESCE($7::text[], require_any_keywords),
            require_all_keywords = COALESCE($8::text[], require_all_keywords),
            exclude_keywords = COALESCE($9::text[], exclude_keywords),
-           center_name = $10,
-           center_coords = CASE WHEN $11::text IS NOT NULL THEN ST_GeogFromText($11::text) ELSE NULL END,
-           radius_miles = $12,
-           include_remote = COALESCE($13, include_remote),
-           max_price = $14,
-           allow_unpriced = COALESCE($15, allow_unpriced),
-           only_free = COALESCE($16, only_free),
-           max_age_days = $17,
+           center_name = $10::text,
+           center_coords = CASE WHEN $11::text IS NOT NULL THEN ST_GeogFromText($11::text)::geography ELSE NULL::geography END,
+           radius_miles = $12::numeric,
+           include_remote = COALESCE($13::boolean, include_remote),
+           max_price = $14::numeric,
+           allow_unpriced = COALESCE($15::boolean, allow_unpriced),
+           only_free = COALESCE($16::boolean, only_free),
+           max_age_days = $17::int,
            seed_topics = $18::text[],
            seed_embedding = CASE WHEN array_length($18::text[], 1) IS NULL THEN NULL ELSE COALESCE($19::halfvec(1024), seed_embedding) END,
            custom_rules = $20::jsonb,
-           auto_scout = COALESCE($21, auto_scout),
-           push_notify = COALESCE($22, push_notify),
-           push_min_prob = COALESCE($23, push_min_prob),
-           is_active = COALESCE($24, is_active)
-         WHERE slug = $1
+           auto_scout = COALESCE($21::boolean, auto_scout),
+           push_notify = COALESCE($22::boolean, push_notify),
+           push_min_prob = COALESCE($23::numeric, push_min_prob),
+           is_active = COALESCE($24::boolean, is_active)
+         WHERE slug = $1::text
          RETURNING *,
            (seed_embedding IS NOT NULL) AS has_seed_embedding,
            CASE WHEN center_coords IS NOT NULL THEN ST_Y(center_coords::geometry) ELSE NULL END AS center_lat,
@@ -744,7 +744,7 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
       },
     },
     async (req, reply) => {
-      const res = await pool.query(`DELETE FROM feeds WHERE slug = $1 RETURNING slug`, [
+      const res = await pool.query(`DELETE FROM feeds WHERE slug = $1::text RETURNING slug`, [
         req.params.slug,
       ]);
       if (res.rows.length === 0) {
@@ -1022,7 +1022,7 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
       const res = await pool.query<Record<string, any>>(
         `SELECT id, entity_type, title, summary, url, starts_at, ends_at, is_all_day,
                 rrule, location_name, location_address, attributes
-         FROM items WHERE id = $1`,
+         FROM items WHERE id = $1::bigint`,
         [req.params.id]
       );
       if (res.rows.length === 0 || !res.rows[0].starts_at) {
@@ -1136,7 +1136,7 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
       const inputReaction = req.body.reaction;
 
       const feedLookup = await pool.query<{ id: number }>(
-        `SELECT id FROM feeds WHERE slug = $1`,
+        `SELECT id FROM feeds WHERE slug = $1::text`,
         [slug]
       );
       if (feedLookup.rows.length === 0) {
@@ -1149,13 +1149,13 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
 
       try {
         await client.query('BEGIN');
-        await client.query('SELECT id FROM feeds WHERE id = $1 FOR UPDATE', [feedId]);
+        await client.query('SELECT id FROM feeds WHERE id = $1::int FOR UPDATE', [feedId]);
 
         const prevRes = await client.query<{
           reaction: ReactionType | null;
           is_dismissed: boolean;
         }>(
-          `SELECT reaction, is_dismissed FROM feed_interactions WHERE feed_id = $1 AND item_id = $2`,
+          `SELECT reaction, is_dismissed FROM feed_interactions WHERE feed_id = $1::int AND item_id = $2::bigint`,
           [feedId, itemId]
         );
         const oldReaction = prevRes.rows[0]?.reaction ?? null;
@@ -1179,7 +1179,7 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
 
         await client.query(
           `INSERT INTO feed_interactions (feed_id, item_id, reaction, is_dismissed, updated_at)
-           VALUES ($1, $2, $3, $4, NOW())
+           VALUES ($1::int, $2::bigint, $3::text, $4::boolean, NOW())
            ON CONFLICT (feed_id, item_id) DO UPDATE
              SET reaction = EXCLUDED.reaction,
                  is_dismissed = EXCLUDED.is_dismissed,
@@ -1188,7 +1188,7 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
         );
 
         const itemEmbRes = await client.query<{ emb: string | null }>(
-          `SELECT embedding::text AS emb FROM items WHERE id = $1`,
+          `SELECT embedding::text AS emb FROM items WHERE id = $1::bigint`,
           [itemId]
         );
         const itemVec = parsePgHalfvecLiteral(itemEmbRes.rows[0]?.emb);
@@ -1221,7 +1221,7 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
             `SELECT id, polarity, vote_count, evidence_mass, max_unit, strength,
                     prototype::text AS proto_text, last_reinforced_at
              FROM feed_taste_prototypes
-             WHERE feed_id = $1`,
+             WHERE feed_id = $1::int`,
             [feedId]
           );
 
@@ -1248,12 +1248,12 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
             nowIso: new Date().toISOString(),
           });
 
-          await client.query(`DELETE FROM feed_taste_prototypes WHERE feed_id = $1`, [feedId]);
+          await client.query(`DELETE FROM feed_taste_prototypes WHERE feed_id = $1::int`, [feedId]);
           for (const p of updatedProtos) {
             await client.query(
               `INSERT INTO feed_taste_prototypes
                  (feed_id, polarity, vote_count, evidence_mass, max_unit, strength, prototype, last_reinforced_at)
-               VALUES ($1, $2, $3, $4, $5, $6, $7::halfvec(1024), $8)`,
+               VALUES ($1::int, $2::smallint, $3::int, $4::float8, $5::float8, $6::float8, $7::halfvec(1024), $8::timestamptz)`,
               [
                 feedId,
                 p.polarity,
@@ -1269,7 +1269,7 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
         } else if (oldReaction !== null && oldReaction !== newReaction) {
           // Vote modification or undo: DELETE both polarities and replay chronologically
           replayed = true;
-          await client.query(`DELETE FROM feed_taste_prototypes WHERE feed_id = $1`, [feedId]);
+          await client.query(`DELETE FROM feed_taste_prototypes WHERE feed_id = $1::int`, [feedId]);
 
           const histRes = await client.query<{
             reaction: ReactionType;
@@ -1279,7 +1279,7 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
             `SELECT fi.reaction, fi.updated_at, i.embedding::text AS emb
              FROM feed_interactions fi
              JOIN items i ON i.id = fi.item_id
-             WHERE fi.feed_id = $1
+             WHERE fi.feed_id = $1::int
                AND fi.reaction IS NOT NULL
                AND i.embedding IS NOT NULL
              ORDER BY fi.updated_at ASC, fi.item_id ASC`,
@@ -1303,7 +1303,7 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
             await client.query(
               `INSERT INTO feed_taste_prototypes
                  (feed_id, polarity, vote_count, evidence_mass, max_unit, strength, prototype, last_reinforced_at)
-               VALUES ($1, $2, $3, $4, $5, $6, $7::halfvec(1024), $8)`,
+               VALUES ($1::int, $2::smallint, $3::int, $4::float8, $5::float8, $6::float8, $7::halfvec(1024), $8::timestamptz)`,
               [
                 feedId,
                 p.polarity,
@@ -1401,7 +1401,7 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
       const note = req.body.note ?? null;
       await pool.query(
         `INSERT INTO bookmarks (item_id, folder, note)
-         VALUES ($1, $2, $3)
+         VALUES ($1::bigint, $2::text, $3::text)
          ON CONFLICT (item_id) DO UPDATE
            SET folder = EXCLUDED.folder,
                note = EXCLUDED.note`,
@@ -1428,9 +1428,9 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
     async (req, reply) => {
       const res = await pool.query(
         `UPDATE bookmarks
-         SET folder = COALESCE($2, folder),
-             note = CASE WHEN $3::boolean THEN $4 ELSE note END
-         WHERE item_id = $1
+         SET folder = COALESCE($2::text, folder),
+             note = CASE WHEN $3::boolean THEN $4::text ELSE note END
+         WHERE item_id = $1::bigint
          RETURNING item_id, folder, note`,
         [
           req.params.itemId,
@@ -1461,7 +1461,7 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
       },
     },
     async (req) => {
-      await pool.query(`DELETE FROM bookmarks WHERE item_id = $1`, [req.params.itemId]);
+      await pool.query(`DELETE FROM bookmarks WHERE item_id = $1::bigint`, [req.params.itemId]);
       return { deleted: true, item_id: req.params.itemId };
     }
   );
@@ -1477,7 +1477,7 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
       },
     },
     async (req) => {
-      await pool.query(`DELETE FROM bookmarks WHERE item_id = $1`, [req.query.item_id]);
+      await pool.query(`DELETE FROM bookmarks WHERE item_id = $1::bigint`, [req.query.item_id]);
       return { deleted: true, item_id: req.query.item_id };
     }
   );
@@ -1541,7 +1541,7 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
 
       const res = await pool.query(
         `INSERT INTO tags (slug, name, definition, tag_embedding)
-         VALUES ($1, $2, $3, $4::halfvec(1024))
+         VALUES ($1::text, $2::text, $3::text, $4::halfvec(1024))
          ON CONFLICT (slug) DO UPDATE
            SET name = EXCLUDED.name,
                definition = EXCLUDED.definition,
@@ -1589,7 +1589,7 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
       const client = await pool.connect();
       try {
         await client.query('BEGIN');
-        const del = await client.query(`DELETE FROM tags WHERE slug = $1 RETURNING slug`, [slug]);
+        const del = await client.query(`DELETE FROM tags WHERE slug = $1::text RETURNING slug`, [slug]);
         if (del.rows.length === 0) {
           await client.query('ROLLBACK');
           return reply.code(404).send({ error: 'NotFound', message: `Tag "${slug}" not found` });
@@ -1597,24 +1597,24 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
 
         await client.query(
           `UPDATE feeds
-           SET require_all_tags = array_remove(require_all_tags, $1),
-               require_any_tags = array_remove(require_any_tags, $1),
-               exclude_tags = array_remove(exclude_tags, $1)
-           WHERE require_all_tags @> ARRAY[$1]::text[]
-              OR require_any_tags @> ARRAY[$1]::text[]
-              OR exclude_tags @> ARRAY[$1]::text[]`,
+           SET require_all_tags = array_remove(require_all_tags, $1::text),
+               require_any_tags = array_remove(require_any_tags, $1::text),
+               exclude_tags = array_remove(exclude_tags, $1::text)
+           WHERE require_all_tags @> ARRAY[$1::text]::text[]
+              OR require_any_tags @> ARRAY[$1::text]::text[]
+              OR exclude_tags @> ARRAY[$1::text]::text[]`,
           [slug]
         );
         await client.query(
           `UPDATE sources
-           SET auto_tags = array_remove(auto_tags, $1)
-           WHERE auto_tags @> ARRAY[$1]::text[]`,
+           SET auto_tags = array_remove(auto_tags, $1::text)
+           WHERE auto_tags @> ARRAY[$1::text]::text[]`,
           [slug]
         );
         await client.query(
           `UPDATE items
-           SET tags = array_remove(tags, $1)
-           WHERE tags @> ARRAY[$1]::text[]`,
+           SET tags = array_remove(tags, $1::text)
+           WHERE tags @> ARRAY[$1::text]::text[]`,
           [slug]
         );
 
@@ -1719,8 +1719,8 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
            name, url, source_type, miniflux_feed_id, status, auto_tags,
            timezone_hint, region_hint, default_coords, poll_interval_mins
          ) VALUES (
-           $1, $2, $3, $4, 'active', $5::text[],
-           $6, $7, CASE WHEN $8::text IS NOT NULL THEN ST_GeogFromText($8::text) ELSE NULL END, $9
+           $1::text, $2::text, $3::text, $4::bigint, 'active', $5::text[],
+           $6::text, $7::text, CASE WHEN $8::text IS NOT NULL THEN ST_GeogFromText($8::text)::geography ELSE NULL::geography END, $9::int
          )
          ON CONFLICT (url) DO UPDATE SET
            name = EXCLUDED.name,
@@ -1767,7 +1767,7 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
         id: number;
         source_type: string;
         miniflux_feed_id: number | null;
-      }>(`SELECT id, source_type, miniflux_feed_id FROM sources WHERE id = $1`, [sourceId]);
+      }>(`SELECT id, source_type, miniflux_feed_id FROM sources WHERE id = $1::int`, [sourceId]);
 
       if (existing.rows.length === 0) {
         return reply.code(404).send({ error: 'NotFound', message: 'Source not found' });
@@ -1786,17 +1786,17 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
 
       const res = await pool.query(
         `UPDATE sources SET
-           name = COALESCE($2, name),
-           status = COALESCE($3, status),
-           reject_reason = CASE WHEN $4::boolean THEN $5 ELSE reject_reason END,
+           name = COALESCE($2::text, name),
+           status = COALESCE($3::text, status),
+           reject_reason = CASE WHEN $4::boolean THEN $5::text ELSE reject_reason END,
            miniflux_feed_id = CASE WHEN $6::boolean THEN NULL ELSE miniflux_feed_id END,
            auto_tags = COALESCE($7::text[], auto_tags),
-           timezone_hint = COALESCE($8, timezone_hint),
-           region_hint = CASE WHEN $9::boolean THEN $10 ELSE region_hint END,
-           poll_interval_mins = COALESCE($11, poll_interval_mins),
-           is_verified_hub = COALESCE($12, is_verified_hub),
-           consecutive_failures = CASE WHEN $3 = 'active' THEN 0 ELSE consecutive_failures END
-         WHERE id = $1
+           timezone_hint = COALESCE($8::text, timezone_hint),
+           region_hint = CASE WHEN $9::boolean THEN $10::text ELSE region_hint END,
+           poll_interval_mins = COALESCE($11::int, poll_interval_mins),
+           is_verified_hub = COALESCE($12::boolean, is_verified_hub),
+           consecutive_failures = CASE WHEN $3::text = 'active' THEN 0 ELSE consecutive_failures END
+         WHERE id = $1::int
          RETURNING *,
            CASE WHEN default_coords IS NOT NULL THEN ST_Y(default_coords::geometry) ELSE NULL END AS default_lat,
            CASE WHEN default_coords IS NOT NULL THEN ST_X(default_coords::geometry) ELSE NULL END AS default_lng`,

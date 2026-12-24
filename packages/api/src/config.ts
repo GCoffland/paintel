@@ -43,7 +43,7 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
       env.NOMINATIM_URL || 'https://nominatim.openstreetmap.org'
     ).replace(/\/+$/, ''),
     nominatimUserAgent:
-      env.NOMINATIM_USER_AGENT || 'paintel/0.1.1',
+      env.NOMINATIM_USER_AGENT || 'paintel/0.1.2',
     ntfyUrl: (env.NTFY_URL || '').replace(/\/+$/, ''),
     ntfyTopic: env.NTFY_TOPIC || 'paintel',
     ntfyToken: env.NTFY_TOKEN || '',

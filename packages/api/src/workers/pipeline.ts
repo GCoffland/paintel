@@ -306,7 +306,7 @@ export class PipelineEngine {
         // State 3 (Zombie) -> bump seen_urls.last_seen_at and drop immediately
         if (verdict === 'zombie') {
           await this.pool.query(
-            `UPDATE seen_urls SET last_seen_at = NOW() WHERE url_hash = $1`,
+            `UPDATE seen_urls SET last_seen_at = NOW() WHERE url_hash = $1::text`,
             [cand.urlHash]
           );
           continue;
@@ -315,7 +315,7 @@ export class PipelineEngine {
         // State 2 (Alias Hit) -> bump seen_urls.last_seen_at and canonical items.last_seen_at (+ unbounded rrule lease)
         if (verdict === 'alias') {
           await this.pool.query(
-            `UPDATE seen_urls SET last_seen_at = NOW() WHERE url_hash = $1`,
+            `UPDATE seen_urls SET last_seen_at = NOW() WHERE url_hash = $1::text`,
             [cand.urlHash]
           );
           await this.pool.query(
@@ -326,7 +326,7 @@ export class PipelineEngine {
                    THEN NOW() + INTERVAL '35 days'
                    ELSE expires_at
                  END
-             WHERE id = $1`,
+             WHERE id = $1::bigint`,
             [row.item_id]
           );
           continue;
@@ -345,11 +345,11 @@ export class PipelineEngine {
           })
         ) {
           await this.pool.query(
-            `UPDATE seen_urls SET last_seen_at = NOW() WHERE url_hash = $1`,
+            `UPDATE seen_urls SET last_seen_at = NOW() WHERE url_hash = $1::text`,
             [cand.urlHash]
           );
           await this.pool.query(
-            `UPDATE items SET last_seen_at = NOW() WHERE id = $1`,
+            `UPDATE items SET last_seen_at = NOW() WHERE id = $1::bigint`,
             [row.item_id]
           );
           continue;
@@ -479,7 +479,7 @@ export class PipelineEngine {
               const canonId = dupMedia.rows[0].id;
               await this.pool.query(
                 `INSERT INTO seen_urls (url_hash, url, canonical_item_id, rss_fingerprint, last_seen_at)
-                 VALUES ($1, $2, $3, $4, NOW())
+                 VALUES ($1::text, $2::text, $3::bigint, $4::text, NOW())
                  ON CONFLICT (url_hash) DO UPDATE
                    SET canonical_item_id = EXCLUDED.canonical_item_id,
                        last_seen_at = NOW()`,
@@ -535,14 +535,14 @@ export class PipelineEngine {
                  THEN NOW() + INTERVAL '35 days'
                  ELSE expires_at
                END
-           WHERE id = $1`,
+           WHERE id = $1::bigint`,
           [row!.item_id, merged.tags]
         );
         await this.pool.query(
           `UPDATE seen_urls
-           SET rss_fingerprint = COALESCE($2, rss_fingerprint),
+           SET rss_fingerprint = COALESCE($2::text, rss_fingerprint),
                last_seen_at = NOW()
-           WHERE url_hash = $1`,
+           WHERE url_hash = $1::text`,
           [cand.urlHash, cand.rssFingerprint ?? null]
         );
         continue;
@@ -598,7 +598,7 @@ export class PipelineEngine {
           `SELECT *
            FROM items i
            WHERE i.entity_type = 'event'
-             AND i.url_hash != $1
+             AND i.url_hash != $1::text
              AND (i.expires_at IS NULL OR i.expires_at > NOW())
              AND i.starts_at BETWEEN ($2::timestamptz - INTERVAL '1 hour') AND ($2::timestamptz + INTERVAL '1 hour')
              AND i.location_coords IS NOT NULL
@@ -606,11 +606,11 @@ export class PipelineEngine {
                (
                  NOT $3::boolean
                  AND NOT COALESCE((i.attributes->>'approx_location')::boolean, FALSE)
-                 AND ST_DWithin(i.location_coords, ST_GeogFromText($4::text), 250)
+                 AND ST_DWithin(i.location_coords, ST_GeogFromText($4::text)::geography, 250)
                  AND ($5::halfvec(1024) IS NULL OR i.embedding IS NULL OR (i.embedding <=> $5::halfvec(1024)) < 0.16)
                )
                OR (
-                 ST_DWithin(i.location_coords, ST_GeogFromText($4::text), 1500)
+                 ST_DWithin(i.location_coords, ST_GeogFromText($4::text)::geography, 1500)
                  AND $5::halfvec(1024) IS NOT NULL
                  AND i.embedding IS NOT NULL
                  AND (i.embedding <=> $5::halfvec(1024)) < 0.08
@@ -669,24 +669,24 @@ export class PipelineEngine {
 
           await this.pool.query(
             `UPDATE items
-             SET title = $2,
-                 summary = $3,
-                 image_url = $4,
-                 starts_at = $5,
-                 ends_at = $6,
-                 is_all_day = $7,
-                 rrule = $8,
-                 rrule_until = $9,
-                 expires_at = $10,
-                 price = $11,
-                 is_free = $12,
+             SET title = $2::text,
+                 summary = $3::text,
+                 image_url = $4::text,
+                 starts_at = $5::timestamptz,
+                 ends_at = $6::timestamptz,
+                 is_all_day = $7::boolean,
+                 rrule = $8::text,
+                 rrule_until = $9::timestamptz,
+                 expires_at = $10::timestamptz,
+                 price = $11::numeric,
+                 is_free = $12::boolean,
                  tags = $13::text[],
                  attributes = $14::jsonb,
-                 raw_text = $15,
-                 is_leaf_enriched = $16,
-                 content_hash = $17,
+                 raw_text = $15::text,
+                 is_leaf_enriched = $16::boolean,
+                 content_hash = $17::text,
                  last_seen_at = NOW()
-             WHERE id = $1`,
+             WHERE id = $1::bigint`,
             [
               canonRow.id,
               ratchetedCanon.title,
@@ -710,7 +710,7 @@ export class PipelineEngine {
 
           await this.pool.query(
             `INSERT INTO seen_urls (url_hash, url, canonical_item_id, rss_fingerprint, last_seen_at)
-             VALUES ($1, $2, $3, $4, NOW())
+             VALUES ($1::text, $2::text, $3::bigint, $4::text, NOW())
              ON CONFLICT (url_hash) DO UPDATE
                SET canonical_item_id = EXCLUDED.canonical_item_id,
                    rss_fingerprint = COALESCE(EXCLUDED.rss_fingerprint, seen_urls.rss_fingerprint),
@@ -740,11 +740,11 @@ export class PipelineEngine {
            is_remote, price, is_free, tags, attributes, raw_text, is_leaf_enriched,
            content_hash, embedding
          ) VALUES (
-           $1, $2, $3, $4, $5, $6, $7, $8::bit(64),
-           $9, $10, $11, $12, $13, $14, $15,
-           NOW(), $16, $17, $18, CASE WHEN $19::text IS NOT NULL THEN ST_GeogFromText($19::text) ELSE NULL END,
-           $20, $21, $22, $23::text[], $24::jsonb, $25, $26,
-           $27, $28::halfvec(1024)
+           $1::int, $2::text, $3::text, $4::text, $5::text, $6::text, $7::text, $8::bit(64),
+           $9::timestamptz, $10::timestamptz, $11::timestamptz, $12::boolean, $13::text, $14::text, $15::timestamptz,
+           NOW(), $16::timestamptz, $17::text, $18::text, CASE WHEN $19::text IS NOT NULL THEN ST_GeogFromText($19::text)::geography ELSE NULL::geography END,
+           $20::boolean, $21::numeric, $22::boolean, $23::text[], $24::jsonb, $25::text, $26::boolean,
+           $27::text, $28::halfvec(1024)
          )
          ON CONFLICT (url_hash) DO UPDATE SET
            entity_type = EXCLUDED.entity_type,
@@ -810,7 +810,7 @@ export class PipelineEngine {
         persistedCount++;
         await this.pool.query(
           `INSERT INTO seen_urls (url_hash, url, canonical_item_id, rss_fingerprint, last_seen_at)
-           VALUES ($1, $2, $3, $4, NOW())
+           VALUES ($1::text, $2::text, $3::bigint, $4::text, NOW())
            ON CONFLICT (url_hash) DO UPDATE
              SET canonical_item_id = EXCLUDED.canonical_item_id,
                  rss_fingerprint = COALESCE(EXCLUDED.rss_fingerprint, seen_urls.rss_fingerprint),
@@ -837,10 +837,10 @@ export class PipelineEngine {
         const nextStatus = nextFailures >= 5 ? 'paused' : source.status;
         await this.pool.query(
           `UPDATE sources
-           SET consecutive_failures = $2,
-               status = $3,
+           SET consecutive_failures = $2::int,
+               status = $3::text,
                last_polled_at = NOW()
-           WHERE id = $1`,
+           WHERE id = $1::int`,
           [source.id, nextFailures, nextStatus]
         );
         await logPipelineEvent(this.pool, {
@@ -855,7 +855,7 @@ export class PipelineEngine {
       }
 
       await this.pool.query(
-        `UPDATE sources SET consecutive_failures = 0, last_polled_at = NOW() WHERE id = $1`,
+        `UPDATE sources SET consecutive_failures = 0, last_polled_at = NOW() WHERE id = $1::int`,
         [source.id]
       );
 
@@ -872,7 +872,7 @@ export class PipelineEngine {
                  THEN NOW() + INTERVAL '35 days'
                  ELSE expires_at
                END
-           WHERE source_id = $1 AND (expires_at IS NULL OR expires_at > NOW())`,
+           WHERE source_id = $1::int AND (expires_at IS NULL OR expires_at > NOW())`,
           [source.id]
         );
         await this.pool.query(
@@ -880,7 +880,7 @@ export class PipelineEngine {
            SET last_seen_at = NOW()
            FROM items i
            WHERE su.canonical_item_id = i.id
-             AND i.source_id = $1
+             AND i.source_id = $1::int
              AND (i.expires_at IS NULL OR i.expires_at > NOW())`,
           [source.id]
         );
@@ -888,9 +888,9 @@ export class PipelineEngine {
         const stubsRes = await this.pool.query<Record<string, any>>(
           `SELECT *
            FROM items
-           WHERE source_id = $1
+           WHERE source_id = $1::int
              AND is_leaf_enriched = FALSE
-             AND url NOT LIKE ($2 || '#item-%')
+             AND url NOT LIKE ($2::text || '#item-%')
              AND (expires_at IS NULL OR expires_at > NOW())
            ORDER BY id ASC
            LIMIT 10`,
@@ -960,8 +960,8 @@ export class PipelineEngine {
           `UPDATE sources
            SET status = 'rejected',
                reject_reason = 'Auto-rejected single leaf page (not a recurring multi-item hub)',
-               last_markdown_hash = $2
-           WHERE id = $1`,
+               last_markdown_hash = $2::text
+           WHERE id = $1::int`,
           [source.id, mdHash]
         );
         await logPipelineEvent(this.pool, {
@@ -992,10 +992,10 @@ export class PipelineEngine {
       const becameVerified = source.is_verified_hub || candidates.length >= 3;
       await this.pool.query(
         `UPDATE sources
-         SET last_markdown_hash = $2,
-             is_verified_hub = $3,
+         SET last_markdown_hash = $2::text,
+             is_verified_hub = $3::boolean,
              empty_polls = CASE WHEN $4::int = 0 THEN empty_polls + 1 ELSE 0 END
-         WHERE id = $1`,
+         WHERE id = $1::int`,
         [source.id, mdHash, becameVerified, candidates.length]
       );
 
@@ -1084,7 +1084,7 @@ export class PipelineEngine {
            SET consecutive_failures = 0,
                last_polled_at = NOW(),
                empty_polls = CASE WHEN $2::int = 0 THEN empty_polls + 1 ELSE 0 END
-           WHERE id = $1`,
+           WHERE id = $1::int`,
           [source.id, candidates.length]
         );
 
@@ -1103,8 +1103,8 @@ export class PipelineEngine {
         const nextStatus = nextFailures >= 5 ? 'paused' : source.status;
         await this.pool.query(
           `UPDATE sources
-           SET consecutive_failures = $2, status = $3, last_polled_at = NOW()
-           WHERE id = $1`,
+           SET consecutive_failures = $2::int, status = $3::text, last_polled_at = NOW()
+           WHERE id = $1::int`,
           [source.id, nextFailures, nextStatus]
         );
         await logPipelineEvent(this.pool, {
@@ -1150,7 +1150,7 @@ export class PipelineEngine {
                   CASE WHEN default_coords IS NOT NULL THEN ST_X(default_coords::geometry) ELSE NULL END AS default_lng,
                   last_markdown_hash, consecutive_failures, empty_polls, poll_interval_mins
            FROM sources
-           WHERE miniflux_feed_id = $1 OR url = $2
+           WHERE miniflux_feed_id = $1::bigint OR url = $2::text
            LIMIT 1`,
           [feedId, canonFeedUrl]
         );
@@ -1159,7 +1159,7 @@ export class PipelineEngine {
         if (!source) {
           const inserted = await this.pool.query<SourceRow>(
             `INSERT INTO sources (name, url, source_type, miniflux_feed_id, status)
-             VALUES ($1, $2, 'rss', $3, 'active')
+             VALUES ($1::text, $2::text, 'rss', $3::bigint, 'active')
              ON CONFLICT (url) DO UPDATE SET miniflux_feed_id = COALESCE(sources.miniflux_feed_id, EXCLUDED.miniflux_feed_id)
              RETURNING id, name, url, source_type, miniflux_feed_id, status, is_verified_hub,
                        auto_tags, timezone_hint, region_hint,
@@ -1188,12 +1188,12 @@ export class PipelineEngine {
 
           // Fast pre-LLM fingerprint check
           const suCheck = await this.pool.query<{ rss_fingerprint: string | null }>(
-            `SELECT rss_fingerprint FROM seen_urls WHERE url_hash = $1`,
+            `SELECT rss_fingerprint FROM seen_urls WHERE url_hash = $1::text`,
             [urlHash]
           );
           if (suCheck.rows.length > 0 && suCheck.rows[0].rss_fingerprint === fp) {
             await this.pool.query(
-              `UPDATE seen_urls SET last_seen_at = NOW() WHERE url_hash = $1`,
+              `UPDATE seen_urls SET last_seen_at = NOW() WHERE url_hash = $1::text`,
               [urlHash]
             );
             processedEntryIds.push(entry.id);
@@ -1297,7 +1297,7 @@ export class PipelineEngine {
           );
           for (let i = 0; i < nullTags.rows.length; i++) {
             await this.pool.query(
-              `UPDATE tags SET tag_embedding = $2::halfvec(1024) WHERE slug = $1`,
+              `UPDATE tags SET tag_embedding = $2::halfvec(1024) WHERE slug = $1::text`,
               [nullTags.rows[i].slug, toPgHalfvecLiteral(vecs[i])]
             );
             healedCount++;
@@ -1313,7 +1313,7 @@ export class PipelineEngine {
           );
           for (let i = 0; i < nullFeeds.rows.length; i++) {
             await this.pool.query(
-              `UPDATE feeds SET seed_embedding = $2::halfvec(1024) WHERE id = $1`,
+              `UPDATE feeds SET seed_embedding = $2::halfvec(1024) WHERE id = $1::int`,
               [nullFeeds.rows[i].id, toPgHalfvecLiteral(vecs[i])]
             );
             healedCount++;
@@ -1341,7 +1341,7 @@ export class PipelineEngine {
           );
           for (let i = 0; i < nullItems.rows.length; i++) {
             await this.pool.query(
-              `UPDATE items SET embedding = $2::halfvec(1024) WHERE id = $1`,
+              `UPDATE items SET embedding = $2::halfvec(1024) WHERE id = $1::bigint`,
               [nullItems.rows[i].id, toPgHalfvecLiteral(vecs[i])]
             );
             healedCount++;
@@ -1383,7 +1383,7 @@ export class PipelineEngine {
          seed_embedding::text AS seed_embedding_literal,
          custom_rules, push_notify, push_min_prob, is_active
        FROM feeds
-       WHERE id = $1`,
+       WHERE id = $1::int`,
       [feedId]
     );
     if (res.rows.length === 0) return null;
@@ -1419,12 +1419,12 @@ export class PipelineEngine {
     }>(
       `(SELECT polarity, strength, prototype::text AS proto_text
         FROM feed_taste_prototypes
-        WHERE feed_id = $1 AND polarity = 1
+        WHERE feed_id = $1::int AND polarity = 1
         ORDER BY strength DESC LIMIT 16)
        UNION ALL
        (SELECT polarity, strength, prototype::text AS proto_text
         FROM feed_taste_prototypes
-        WHERE feed_id = $1 AND polarity = -1
+        WHERE feed_id = $1::int AND polarity = -1
         ORDER BY strength DESC LIMIT 16)`,
       [feedId]
     );
@@ -1473,7 +1473,7 @@ export class PipelineEngine {
           for (const rule of feed.custom_rules as CustomRule[]) {
             const check = await this.pool.query<{ verdict: string }>(
               `SELECT verdict FROM rule_verifications
-               WHERE item_id = $1 AND rule_hash = $2 AND content_hash = $3`,
+               WHERE item_id = $1::bigint AND rule_hash = $2::text AND content_hash = $3::text`,
               [item.id, rule.rule_hash, item.content_hash]
             );
             if (check.rows.length > 0) continue;
@@ -1486,7 +1486,7 @@ export class PipelineEngine {
               });
               await this.pool.query(
                 `INSERT INTO rule_verifications (item_id, rule_hash, content_hash, verdict, reason, verified_at)
-                 VALUES ($1, $2, $3, $4, $5, NOW())
+                 VALUES ($1::bigint, $2::text, $3::text, $4::text, $5::text, NOW())
                  ON CONFLICT (item_id, rule_hash) DO UPDATE
                    SET content_hash = EXCLUDED.content_hash,
                        verdict = EXCLUDED.verdict,
@@ -1564,7 +1564,7 @@ export class PipelineEngine {
       if (delivered || !this.config.ntfyUrl) {
         await this.pool.query(
           `INSERT INTO feed_interactions (feed_id, item_id, notified_at, notified_price, updated_at)
-           VALUES ($1, $2, NOW(), $3, NOW())
+           VALUES ($1::int, $2::bigint, NOW(), $3::numeric, NOW())
            ON CONFLICT (feed_id, item_id) DO UPDATE
              SET notified_at = NOW(),
                  notified_price = EXCLUDED.notified_price,
@@ -1627,8 +1627,8 @@ export class PipelineEngine {
         if (matchedIds.length > 0) {
           await this.pool.query(
             `UPDATE items
-             SET tags = (SELECT ARRAY(SELECT DISTINCT unnest(array_append(tags, $2)) ORDER BY 1))
-             WHERE id = ANY($1::bigint[]) AND NOT (tags @> ARRAY[$2]::text[])`,
+             SET tags = (SELECT ARRAY(SELECT DISTINCT unnest(array_append(tags, $2::text)) ORDER BY 1))
+             WHERE id = ANY($1::bigint[]) AND NOT (tags @> ARRAY[$2::text]::text[])`,
             [matchedIds, tag.slug]
           );
         }
@@ -1686,7 +1686,7 @@ export class PipelineEngine {
 
             // Check existing or tombstoned source on hub URL
             const existingHub = await this.pool.query<{ id: number; status: string }>(
-              `SELECT id, status FROM sources WHERE url = $1`,
+              `SELECT id, status FROM sources WHERE url = $1::text`,
               [canonUrl]
             );
             if (existingHub.rows.length > 0) continue;
@@ -1703,7 +1703,7 @@ export class PipelineEngine {
               if (ct.includes('text/calendar') || /\.ics$/i.test(new URL(canonUrl).pathname)) {
                 await this.pool.query(
                   `INSERT INTO sources (name, url, source_type, status, region_hint)
-                   VALUES ($1, $2, 'ical', 'active', $3)
+                   VALUES ($1::text, $2::text, 'ical', 'active', $3::text)
                    ON CONFLICT (url) DO NOTHING`,
                   [(hit.title || canonUrl).slice(0, 140), canonUrl, feed.center_name]
                 );
@@ -1716,7 +1716,7 @@ export class PipelineEngine {
                 const mfId = await this.miniflux.createFeed(canonUrl).catch(() => null);
                 await this.pool.query(
                   `INSERT INTO sources (name, url, source_type, miniflux_feed_id, status, region_hint)
-                   VALUES ($1, $2, 'rss', $3, 'active', $4)
+                   VALUES ($1::text, $2::text, 'rss', $3::bigint, 'active', $4::text)
                    ON CONFLICT (url) DO NOTHING`,
                   [(hit.title || canonUrl).slice(0, 140), canonUrl, mfId, feed.center_name]
                 );
@@ -1730,7 +1730,7 @@ export class PipelineEngine {
                 const altFeedUrl = discoverAlternateFeedUrl(html, canonUrl);
                 if (altFeedUrl) {
                   const altExisting = await this.pool.query<{ id: number }>(
-                    `SELECT id FROM sources WHERE url = $1`,
+                    `SELECT id FROM sources WHERE url = $1::text`,
                     [altFeedUrl]
                   );
                   if (altExisting.rows.length > 0) continue;
@@ -1738,7 +1738,7 @@ export class PipelineEngine {
                   const mfId = await this.miniflux.createFeed(altFeedUrl).catch(() => null);
                   await this.pool.query(
                     `INSERT INTO sources (name, url, source_type, miniflux_feed_id, status, region_hint)
-                     VALUES ($1, $2, 'rss', $3, 'active', $4)
+                     VALUES ($1::text, $2::text, 'rss', $3::bigint, 'active', $4::text)
                      ON CONFLICT (url) DO NOTHING`,
                     [(hit.title || altFeedUrl).slice(0, 140), altFeedUrl, mfId, feed.center_name]
                   );
@@ -1746,7 +1746,7 @@ export class PipelineEngine {
                 } else {
                   await this.pool.query(
                     `INSERT INTO sources (name, url, source_type, status, region_hint)
-                     VALUES ($1, $2, 'scrape', 'active', $3)
+                     VALUES ($1::text, $2::text, 'scrape', 'active', $3::text)
                      ON CONFLICT (url) DO NOTHING`,
                     [(hit.title || canonUrl).slice(0, 140), canonUrl, feed.center_name]
                   );

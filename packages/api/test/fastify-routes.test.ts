@@ -1,8 +1,11 @@
 import { createHmac } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, it, expect } from 'vitest';
 import { buildApiApp } from '../src/app.js';
 import { loadApiConfig } from '../src/config.js';
 import type { DbClientLike, DbPoolLike, QueryResultLike } from '../src/db/pool.js';
+import { assertValidParameterizedSql } from '../src/services/feed-sql.js';
 
 function createFakeDbPool() {
   const queries: Array<{ text: string; values?: unknown[] }> = [];
@@ -13,6 +16,7 @@ function createFakeDbPool() {
     text: string,
     values?: unknown[]
   ): Promise<QueryResultLike<T>> => {
+    assertValidParameterizedSql(text, values ?? []);
     queries.push({ text, values });
 
     if (text.includes('SELECT 1 AS ok')) {
@@ -73,10 +77,10 @@ function createFakeDbPool() {
         rowCount: 1,
       };
     }
-    if (text.includes('SELECT id FROM feeds WHERE slug = $1')) {
+    if (text.includes('SELECT id FROM feeds WHERE slug = $1::text')) {
       return { rows: [{ id: 1 } as unknown as T], rowCount: 1 };
     }
-    if (text.includes('SELECT id FROM feeds WHERE id = $1 FOR UPDATE')) {
+    if (text.includes('SELECT id FROM feeds WHERE id = $1::int FOR UPDATE')) {
       return { rows: [{ id: 1 } as unknown as T], rowCount: 1 };
     }
     if (text.includes('SELECT reaction, is_dismissed FROM feed_interactions')) {
@@ -91,7 +95,7 @@ function createFakeDbPool() {
       currentReaction = (values?.[2] as string | null) ?? null;
       return { rows: [], rowCount: 1 };
     }
-    if (text.includes('SELECT embedding::text AS emb FROM items WHERE id = $1')) {
+    if (text.includes('SELECT embedding::text AS emb FROM items WHERE id = $1::bigint')) {
       return { rows: [{ emb: unit1024 } as unknown as T], rowCount: 1 };
     }
     if (text.includes('SELECT id, polarity, vote_count, evidence_mass')) {
@@ -111,7 +115,7 @@ function createFakeDbPool() {
         rowCount: currentReaction ? 1 : 0,
       };
     }
-    if (text.includes('FROM items WHERE id = $1') && text.includes('rrule')) {
+    if (text.includes('FROM items WHERE id = $1::bigint') && text.includes('rrule')) {
       return {
         rows: [
           {
@@ -132,10 +136,10 @@ function createFakeDbPool() {
         rowCount: 1,
       };
     }
-    if (text.includes('DELETE FROM tags WHERE slug = $1')) {
+    if (text.includes('DELETE FROM tags WHERE slug = $1::text')) {
       return { rows: [{ slug: values?.[0] } as unknown as T], rowCount: 1 };
     }
-    if (text.includes('SELECT id, source_type, miniflux_feed_id FROM sources WHERE id = $1')) {
+    if (text.includes('SELECT id, source_type, miniflux_feed_id FROM sources WHERE id = $1::int')) {
       return {
         rows: [{ id: 5, source_type: 'rss', miniflux_feed_id: 777 } as unknown as T],
         rowCount: 1,
@@ -256,7 +260,7 @@ describe('paintel-api Fastify OpenAPI 3.1 Server & Endpoints', () => {
     });
     expect(second.statusCode).toBe(200);
     expect(second.json().prototypes_replayed).toBe(true);
-    expect(queries.some((q) => q.text.includes('DELETE FROM feed_taste_prototypes WHERE feed_id = $1'))).toBe(true);
+    expect(queries.some((q) => q.text.includes('DELETE FROM feed_taste_prototypes WHERE feed_id = $1::int'))).toBe(true);
     await app.close();
   });
 
@@ -440,5 +444,107 @@ describe('paintel-api Fastify OpenAPI 3.1 Server & Endpoints', () => {
     expect(created.max_age_days).toBe(21);
     expect(insertedParams[11]).toBe(20);
     await app.close();
+  });
+
+  it('executes Calendar, Stream, Map, and Funnel endpoints cleanly for a feed with null max_price, max_age_days, and seed_embedding, and verifies every SQL placeholder across packages/api/src carries an explicit PostgreSQL ::type cast', async () => {
+    const executedQueries: Array<{ text: string; values: unknown[] }> = [];
+    const pool: DbPoolLike = {
+      async query(text: string, values: unknown[] = []) {
+        assertValidParameterizedSql(text, values);
+        executedQueries.push({ text, values });
+        if (text.includes('FROM feeds') && text.includes('WHERE slug =')) {
+          return {
+            rows: [
+              {
+                id: 12,
+                slug: 'local-events',
+                name: 'Local Events',
+                allowed_types: ['event', 'listing', 'media'],
+                require_all_tags: [],
+                require_any_tags: [],
+                exclude_tags: ['nsfw', 'online-only'],
+                require_any_keywords: [],
+                require_all_keywords: [],
+                exclude_keywords: [],
+                center_name: 'Edmonds, Washington, USA',
+                center_wkt: 'POINT(-122.3774 47.8107)',
+                center_lat: 47.8107,
+                center_lng: -122.3774,
+                radius_miles: 20,
+                include_remote: true,
+                max_price: null,
+                allow_unpriced: true,
+                only_free: false,
+                max_age_days: null,
+                seed_embedding_literal: null,
+                custom_rules: [],
+                push_notify: false,
+                push_min_prob: 0.7,
+              },
+            ],
+            rowCount: 1,
+          } as any;
+        }
+        if (text.includes('COUNT(*) FILTER')) {
+          return {
+            rows: [
+              {
+                total_live: 10,
+                after_types: 8,
+                after_tags: 8,
+                after_keywords: 8,
+                after_geography: 5,
+                after_price: 5,
+                after_temporal: 4,
+                after_custom_rules: 4,
+                verifying_pending: 0,
+              },
+            ],
+            rowCount: 1,
+          } as any;
+        }
+        return { rows: [], rowCount: 0 } as any;
+      },
+      async connect() {
+        throw new Error('not needed');
+      },
+      async end() {},
+    };
+
+    const app = await buildApiApp({ config, pool });
+    const headers = { authorization: `Bearer ${config.apiKey}` };
+
+    for (const url of [
+      '/api/feeds/local-events/calendar?view_start=2026-07-01T00:00:00.000Z&view_end=2026-07-31T23:59:59.000Z',
+      '/api/feeds/local-events/items?limit=20&offset=0',
+      '/api/feeds/local-events/map',
+      '/api/feeds/local-events/funnel',
+    ]) {
+      const res = await app.inject({ method: 'GET', url, headers });
+      expect(res.statusCode, `GET ${url} failed: ${res.body}`).toBe(200);
+    }
+    expect(executedQueries.length).toBeGreaterThanOrEqual(8);
+    await app.close();
+
+    // Static audit of every SQL positional placeholder $N across all backend SQL files
+    const sqlSourceFiles = [
+      '../src/app.ts',
+      '../src/workers/pipeline.ts',
+      '../src/services/nominatim.ts',
+      '../src/db/pool.ts',
+    ];
+    for (const relPath of sqlSourceFiles) {
+      const absPath = resolve(import.meta.dirname, relPath);
+      const src = readFileSync(absPath, 'utf8');
+      const placeholderRe = /\$(\d+)(::[a-zA-Z_][a-zA-Z0-9_()[\]]*)?/g;
+      let m: RegExpExecArray | null;
+      while ((m = placeholderRe.exec(src)) !== null) {
+        const lineNum = src.slice(0, m.index).split('\n').length;
+        expect(
+          m[2],
+          `${relPath}:${lineNum} SQL placeholder $${m[1]} is missing an explicit PostgreSQL ::type cast`
+        ).toBeTruthy();
+      }
+    }
   });
 });

@@ -125,4 +125,156 @@ describe('Read-Time Dynamic SQL Filter, Bayesian Log-Odds & Funnel Query Compile
     expect(funnel.sql).toContain('after_temporal');
     expect(funnel.sql).toContain('after_custom_rules');
   });
+
+  it('binds every $1..$N parameter without gaps and explicitly casts every $N placeholder across Stream, Alerts, Rules, Calendar, and Funnel (including null max_price, max_age_days, radius_miles, and seed_embedding)', () => {
+    const assertSqlParamsBoundAndTyped = (
+      label: string,
+      sql: string,
+      values: readonly unknown[]
+    ) => {
+      const stripped = sql.replace(/'([^']|'')*'/g, "''");
+      const seenIndices = new Set<number>();
+      const placeholderRe = /\$(\d+)(::[a-zA-Z_][a-zA-Z0-9_()[\]]*)?/g;
+      let match: RegExpExecArray | null;
+      while ((match = placeholderRe.exec(stripped)) !== null) {
+        const idx = Number(match[1]);
+        const cast = match[2];
+        expect(
+          idx,
+          `${label}: placeholder $${idx} out of bounds (values.length=${values.length})`
+        ).toBeGreaterThanOrEqual(1);
+        expect(
+          idx,
+          `${label}: placeholder $${idx} exceeds values.length=${values.length}`
+        ).toBeLessThanOrEqual(values.length);
+        expect(
+          cast,
+          `${label}: placeholder $${idx} in SQL must have an explicit PostgreSQL ::type cast\nSQL snippet: ${stripped.slice(Math.max(0, match.index - 40), match.index + 50)}`
+        ).toBeTruthy();
+        seenIndices.add(idx);
+      }
+
+      for (let i = 1; i <= values.length; i++) {
+        expect(
+          seenIndices.has(i),
+          `${label}: parameter $${i} (value=${JSON.stringify(values[i - 1])}) was bound in values[] but never referenced in SQL (causes PostgreSQL 42P18 could not determine data type of parameter $${i})`
+        ).toBe(true);
+      }
+    };
+
+    const edmondsLocalEventsFeed: FeedRowForQuery = {
+      ...sampleFeed,
+      slug: 'local-events',
+      name: 'Local Events',
+      center_wkt: 'POINT(-122.3774 47.8107)',
+      radius_miles: 20,
+      max_price: null,
+      max_age_days: null,
+      seed_embedding_literal: null,
+      custom_rules: [],
+    };
+
+    const allNullFeed: FeedRowForQuery = {
+      id: 99,
+      slug: 'minimal-feed',
+      name: 'Minimal Feed',
+      allowed_types: ['event', 'listing', 'media'],
+      require_all_tags: [],
+      require_any_tags: [],
+      exclude_tags: [],
+      require_any_keywords: [],
+      require_all_keywords: [],
+      exclude_keywords: [],
+      center_wkt: null,
+      radius_miles: null,
+      include_remote: true,
+      max_price: null,
+      allow_unpriced: true,
+      only_free: false,
+      max_age_days: null,
+      seed_embedding_literal: null,
+      custom_rules: [],
+      push_notify: false,
+      push_min_prob: 0.7,
+    };
+
+    const feedVariants: Array<[string, FeedRowForQuery]> = [
+      ['sampleFeed', sampleFeed],
+      ['edmondsLocalEventsFeed', edmondsLocalEventsFeed],
+      ['allNullFeed', allNullFeed],
+      [
+        'nullPriceDisallowUnpriced',
+        { ...allNullFeed, max_price: null, allow_unpriced: false },
+      ],
+      ['onlyFreeNullPrice', { ...allNullFeed, max_price: null, only_free: true }],
+      [
+        'coordsWithNullRadius',
+        { ...allNullFeed, center_wkt: 'POINT(-122.3774 47.8107)', radius_miles: null },
+      ],
+    ];
+
+    const protos = [
+      { strength: 1.2, prototypeLiteral: `[${new Array(1024).fill('0.03125').join(',')}]` },
+    ];
+
+    for (const [name, feed] of feedVariants) {
+      const stream = compileFeedStreamSql({
+        feed,
+        positivePrototypes: protos,
+        negativePrototypes: protos,
+        asOfTs: '2026-06-15T12:00:00.000Z',
+        refreshSeed: 42,
+        limit: 30,
+        offset: 0,
+      });
+      assertSqlParamsBoundAndTyped(`${name}:stream`, stream.sql, stream.values);
+
+      const alerts = compileFeedStreamSql({
+        feed,
+        positivePrototypes: [],
+        negativePrototypes: [],
+        asOfTs: '2026-06-15T12:00:00.000Z',
+        refreshSeed: 0,
+        limit: 25,
+        offset: 0,
+        forAlerts: true,
+      });
+      assertSqlParamsBoundAndTyped(`${name}:alerts`, alerts.sql, alerts.values);
+
+      const rulesPre = compileFeedStreamSql({
+        feed,
+        positivePrototypes: [],
+        negativePrototypes: [],
+        asOfTs: '2026-06-15T12:00:00.000Z',
+        refreshSeed: 0,
+        limit: 50,
+        offset: 0,
+        skipCustomRules: true,
+      });
+      assertSqlParamsBoundAndTyped(`${name}:skipCustomRules`, rulesPre.sql, rulesPre.values);
+
+      const calSched = compileCalendarEventsSql({
+        feed,
+        asOfTs: '2026-06-15T12:00:00.000Z',
+        viewStart: '2026-06-01T00:00:00.000Z',
+        viewEnd: '2026-06-30T23:59:59.000Z',
+      });
+      assertSqlParamsBoundAndTyped(`${name}:calendarScheduled`, calSched.sql, calSched.values);
+
+      const calUnsched = compileCalendarEventsSql({
+        feed,
+        asOfTs: '2026-06-15T12:00:00.000Z',
+        viewStart: '2026-06-01T00:00:00.000Z',
+        viewEnd: '2026-06-30T23:59:59.000Z',
+        unscheduledOnly: true,
+      });
+      assertSqlParamsBoundAndTyped(`${name}:calendarUnscheduled`, calUnsched.sql, calUnsched.values);
+
+      const funnel = compileFilterFunnelSql({
+        feed,
+        asOfTs: '2026-06-15T12:00:00.000Z',
+      });
+      assertSqlParamsBoundAndTyped(`${name}:funnel`, funnel.sql, funnel.values);
+    }
+  });
 });

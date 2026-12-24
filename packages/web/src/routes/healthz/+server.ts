@@ -2,7 +2,7 @@ import type { RequestHandler } from './$types';
 
 export const GET: RequestHandler = async () => {
   return new Response(
-    JSON.stringify({ status: 'ok', service: 'paintel-web', version: '0.1.3' }),
+    JSON.stringify({ status: 'ok', service: 'paintel-web', version: '0.1.4' }),
     {
       status: 200,
       headers: { 'Content-Type': 'application/json' },

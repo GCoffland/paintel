@@ -95,7 +95,7 @@ export async function logPipelineEvent(
     await pool.query(
       `INSERT INTO pipeline_logs
          (stage, level, source_id, items_in, items_out, duration_ms, message, details)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)`,
+       VALUES ($1::text, $2::text, $3::int, $4::int, $5::int, $6::int, $7::text, $8::jsonb)`,
       [
         entry.stage,
         entry.level,
