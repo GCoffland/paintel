@@ -8,4 +8,8 @@
   <title>System Health · paintel</title>
 </svelte:head>
 
-<SystemHealthView initialHealth={data.health} initialError={data.loadError} />
+<SystemHealthView
+  initialHealth={data.health}
+  initialJobs={data.jobs}
+  initialError={data.loadError}
+/>

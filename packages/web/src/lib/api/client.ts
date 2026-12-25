@@ -2,6 +2,17 @@ import type { paths } from './openapi-types.js';
 
 export type HealthData =
   paths['/api/health']['get']['responses'][200]['content']['application/json'];
+export type HealthStageLogsResponse =
+  paths['/api/health/logs']['get']['responses'][200]['content']['application/json'];
+export type PipelineStageLogItem = HealthStageLogsResponse['logs'][number];
+export type JobsListResponse =
+  paths['/api/jobs']['get']['responses'][200]['content']['application/json'];
+export type JobSnapshot = JobsListResponse['active'][number];
+export type CompletedJobSnapshot = JobsListResponse['recent'][number];
+export type CancelJobResponse =
+  paths['/api/jobs/{id}/cancel']['post']['responses'][200]['content']['application/json'];
+export type CancelAllJobsResponse =
+  paths['/api/jobs/cancel-all']['post']['responses'][200]['content']['application/json'];
 export type Feed =
   paths['/api/feeds']['get']['responses'][200]['content']['application/json'][number];
 export type UpsertFeedBody =
@@ -171,13 +182,46 @@ export function createPaintelClient(fetchFn: typeof fetch = fetch) {
         method: 'PATCH',
         body: JSON.stringify(body),
       }),
+    pollSource: (id: number) =>
+      requestJson<{ accepted: boolean; job: string; job_id?: string; message: string }>(
+        fetchFn,
+        `/api/sources/${id}/poll`,
+        { method: 'POST' }
+      ),
+    getJobs: () => requestJson<JobsListResponse>(fetchFn, '/api/jobs'),
+    cancelJob: (jobId: string) =>
+      requestJson<CancelJobResponse>(
+        fetchFn,
+        `/api/jobs/${encodeURIComponent(jobId)}/cancel`,
+        { method: 'POST' }
+      ),
+    cancelAllJobs: () =>
+      requestJson<CancelAllJobsResponse>(fetchFn, '/api/jobs/cancel-all', {
+        method: 'POST',
+      }),
+    getHealthLogs: (stage?: string, limit = 25) => {
+      const qs = new URLSearchParams({ limit: String(limit) });
+      if (stage) qs.set('stage', stage);
+      return requestJson<HealthStageLogsResponse>(
+        fetchFn,
+        `/api/health/logs?${qs.toString()}`
+      );
+    },
     triggerPoll: () =>
-      requestJson<{ accepted: boolean; message: string }>(fetchFn, '/api/jobs/poll', {
-        method: 'POST',
-      }),
+      requestJson<{ accepted: boolean; job_id?: string; message: string }>(
+        fetchFn,
+        '/api/jobs/poll',
+        {
+          method: 'POST',
+        }
+      ),
     triggerScout: () =>
-      requestJson<{ accepted: boolean; message: string }>(fetchFn, '/api/jobs/scout', {
-        method: 'POST',
-      }),
+      requestJson<{ accepted: boolean; job_id?: string; message: string }>(
+        fetchFn,
+        '/api/jobs/scout',
+        {
+          method: 'POST',
+        }
+      ),
   };
 }

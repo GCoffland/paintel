@@ -81,6 +81,32 @@ export const PipelineStageSchema = Type.Union([
 ]);
 export type PipelineStage = Static<typeof PipelineStageSchema>;
 
+export const JobTypeSchema = Type.Union([
+  Type.Literal('scout'),
+  Type.Literal('poll_all'),
+  Type.Literal('poll_source'),
+  Type.Literal('miniflux'),
+  Type.Literal('reconcile'),
+  Type.Literal('rules'),
+  Type.Literal('tag_backfill'),
+  Type.Literal('gc'),
+]);
+export type JobType = Static<typeof JobTypeSchema>;
+
+export const JobStatusSchema = Type.Union([
+  Type.Literal('running'),
+  Type.Literal('queued'),
+  Type.Literal('cancelling'),
+]);
+export type JobStatus = Static<typeof JobStatusSchema>;
+
+export const JobOutcomeSchema = Type.Union([
+  Type.Literal('completed'),
+  Type.Literal('cancelled'),
+  Type.Literal('failed'),
+]);
+export type JobOutcome = Static<typeof JobOutcomeSchema>;
+
 export interface ItemAttributes {
   exdates?: string[];
   alternate_urls?: string[];

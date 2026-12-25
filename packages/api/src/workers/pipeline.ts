@@ -49,6 +49,11 @@ import {
   computeRssFingerprint,
   discoverAlternateFeedUrl,
 } from './pipeline-helpers.js';
+import {
+  JobManager,
+  isAbortError,
+  type JobExecutionContext,
+} from './job-manager.js';
 
 export interface SourceRow {
   id: number;
@@ -83,7 +88,7 @@ export class PipelineEngine {
   public readonly searxng: SearxngClient;
   public readonly ntfy: NtfyClient;
   public readonly geocoder: NominatimGeocoder;
-  private activeJobsCount = 0;
+  public readonly jobs: JobManager;
 
   constructor(
     public readonly pool: DbPoolLike,
@@ -95,19 +100,11 @@ export class PipelineEngine {
     this.searxng = new SearxngClient(config);
     this.ntfy = new NtfyClient(config);
     this.geocoder = new NominatimGeocoder(pool, config);
+    this.jobs = new JobManager(1, 15);
   }
 
   public getActiveJobsCount(): number {
-    return this.activeJobsCount;
-  }
-
-  private async trackJob<T>(fn: () => Promise<T>): Promise<T> {
-    this.activeJobsCount++;
-    try {
-      return await fn();
-    } finally {
-      this.activeJobsCount = Math.max(0, this.activeJobsCount - 1);
-    }
+    return this.jobs.getActiveAndQueuedCount();
   }
 
   private async loadAllowedTags(): Promise<Array<{ slug: string; definition: string }>> {
@@ -220,9 +217,11 @@ export class PipelineEngine {
   async processCandidateItems(
     source: SourceRow,
     candidates: CandidatePrePersist[],
-    allowedTags: Array<{ slug: string; definition: string }>
+    allowedTags: Array<{ slug: string; definition: string }>,
+    ctx?: JobExecutionContext
   ): Promise<number> {
     if (candidates.length === 0) return 0;
+    ctx?.throwIfAborted();
 
     // Deduplicate candidates within batch by urlHash
     const byHash = new Map<string, CandidatePrePersist>();
@@ -286,7 +285,16 @@ export class PipelineEngine {
     let persistedCount = 0;
     const nowMs = Date.now();
 
-    for (const cand of uniqueCandidates) {
+    for (let candIdx = 0; candIdx < uniqueCandidates.length; candIdx++) {
+      ctx?.throwIfAborted();
+      const cand = uniqueCandidates[candIdx];
+      ctx?.update({
+        current_step: `Processing item ${candIdx + 1}/${uniqueCandidates.length}: "${cand.item.title.slice(0, 70)}"`,
+        target_url: cand.item.url,
+        progress_current: candIdx + 1,
+        progress_total: uniqueCandidates.length,
+        uses_gpu: false,
+      });
       const row = existingMap.get(cand.urlHash);
 
       if (row) {
@@ -399,8 +407,18 @@ export class PipelineEngine {
         oneHopCount++;
         const leafStart = Date.now();
         try {
-          const leafScrape = await this.firecrawl.scrape(workingItem.url);
+          ctx?.update({
+            current_step: `1-hop detail scrape (${oneHopCount}/10) from ${workingItem.url}`,
+            target_url: workingItem.url,
+            uses_gpu: false,
+          });
+          const leafScrape = await this.firecrawl.scrape(workingItem.url, ctx?.signal);
           if (leafScrape.ok && leafScrape.markdown.trim().length > 0) {
+            ctx?.update({
+              current_step: `Extracting 1-hop details with ${this.config.ollamaChatModel} from ${workingItem.url}`,
+              target_url: workingItem.url,
+              uses_gpu: true,
+            });
             const leafExtract = await this.ollama.extractFromMarkdown({
               sourceUrl: workingItem.url,
               sourceName: source.name,
@@ -409,6 +427,7 @@ export class PipelineEngine {
               markdown: leafScrape.markdown,
               allowedTags,
               isLeafScrape: true,
+              signal: ctx?.signal,
             });
             if (leafExtract.items.length > 0) {
               const leafBuilt = this.buildCandidateFromExtracted(
@@ -440,6 +459,7 @@ export class PipelineEngine {
             message: `Enriched 1-hop leaf ${workingItem.url}`,
           });
         } catch (err) {
+          if (isAbortError(err)) throw err;
           await logPipelineEvent(this.pool, {
             stage: 'one_hop',
             level: 'warn',
@@ -460,7 +480,14 @@ export class PipelineEngine {
         (workingItem.entity_type === 'media' || (!workingItem.summary && !workingItem.is_leaf_enriched))
       ) {
         try {
-          const imgRes = await ssrfSafeFetchImage(workingItem.image_url);
+          ctx?.update({
+            current_step: `Fingerprinting image (64-bit dHash): ${workingItem.image_url}`,
+            target_url: workingItem.image_url,
+            uses_gpu: false,
+          });
+          const imgRes = await ssrfSafeFetchImage(workingItem.image_url, {
+            signal: ctx?.signal,
+          });
           const dhash = await computeImageDHash(imgRes.body);
           imageDhashBits = dhash.bits;
           imageDedupEligible = isDedupEligibleDHash(dhash);
@@ -494,12 +521,18 @@ export class PipelineEngine {
             (workingItem.entity_type === 'media' && !workingItem.attributes.vibe) ||
             (workingItem.entity_type === 'event' && !workingItem.starts_at)
           ) {
+            ctx?.update({
+              current_step: `Running vision OCR with ${this.config.ollamaChatModel} on ${workingItem.image_url}`,
+              target_url: workingItem.image_url,
+              uses_gpu: true,
+            });
             const ocr = await this.ollama.extractFromVisionImage({
               imageBase64: imgRes.body.toString('base64'),
               sourceUrl: workingItem.url,
               titleHint: workingItem.title,
               timezoneHint: source.timezone_hint,
               allowedTags,
+              signal: ctx?.signal,
             });
             if (ocr.items.length > 0) {
               const ocrBuilt = this.buildCandidateFromExtracted(
@@ -514,7 +547,8 @@ export class PipelineEngine {
               }
             }
           }
-        } catch {
+        } catch (err) {
+          if (isAbortError(err)) throw err;
           // Fail open if remote image CDN blocks or times out
         }
       }
@@ -551,13 +585,20 @@ export class PipelineEngine {
       // Nominatim Geocoding (1 req / 2s mutex + geocache)
       let coordsWkt: string | null = null;
       if (!merged.is_remote || merged.location_address || merged.location_name) {
-        const geo = await this.geocoder.geocode({
-          locationAddress: merged.location_address,
-          locationName: merged.location_name,
-          regionHint: source.region_hint,
-          defaultLat: source.default_lat,
-          defaultLng: source.default_lng,
+        ctx?.update({
+          current_step: `Geocoding location for "${merged.title.slice(0, 64)}"`,
+          uses_gpu: false,
         });
+        const geo = await this.geocoder.geocode(
+          {
+            locationAddress: merged.location_address,
+            locationName: merged.location_name,
+            regionHint: source.region_hint,
+            defaultLat: source.default_lat,
+            defaultLng: source.default_lng,
+          },
+          ctx?.signal
+        );
         if (geo.lat !== null && geo.lng !== null) {
           coordsWkt = `POINT(${geo.lng} ${geo.lat})`;
           if (geo.approxLocation) {
@@ -572,10 +613,16 @@ export class PipelineEngine {
       // Item Embedding (NO Instruct: prefix!)
       let embeddingLiteral: string | null = null;
       try {
+        ctx?.update({
+          current_step: `Embedding item with ${this.config.ollamaEmbedModel}: "${merged.title.slice(0, 64)}"`,
+          target_url: merged.url,
+          uses_gpu: true,
+        });
         const embedText = formatItemEmbedInput(merged);
-        const [vec] = await this.ollama.embedBatch([embedText]);
+        const [vec] = await this.ollama.embedBatch([embedText], ctx?.signal);
         embeddingLiteral = toPgHalfvecLiteral(vec);
       } catch (err) {
+        if (isAbortError(err)) throw err;
         await logPipelineEvent(this.pool, {
           stage: 'embed',
           level: 'warn',
@@ -821,552 +868,703 @@ export class PipelineEngine {
     }
 
     if (persistedCount > 0) {
-      await this.syncAllActiveFeedsRulesAndAlerts();
+      await this.syncAllActiveFeedsRulesAndAlertsInternal(ctx);
     }
 
     return persistedCount;
   }
 
-  async pollScrapeSource(source: SourceRow): Promise<void> {
-    return this.trackJob(async () => {
-      const startMs = Date.now();
-      const scrapeRes = await this.firecrawl.scrape(source.url);
+  private async pollScrapeSourceInternal(
+    source: SourceRow,
+    ctx: JobExecutionContext
+  ): Promise<string> {
+    const startMs = Date.now();
+    ctx.update({
+      current_step: `Fetching web page via Firecrawl: ${source.url}`,
+      target_url: source.url,
+      uses_gpu: false,
+    });
+    const scrapeRes = await this.firecrawl.scrape(source.url, ctx.signal);
 
-      if (!scrapeRes.ok) {
-        const nextFailures = source.consecutive_failures + 1;
-        const nextStatus = nextFailures >= 5 ? 'paused' : source.status;
-        await this.pool.query(
-          `UPDATE sources
-           SET consecutive_failures = $2::int,
-               status = $3::text,
-               last_polled_at = NOW()
-           WHERE id = $1::int`,
-          [source.id, nextFailures, nextStatus]
-        );
-        await logPipelineEvent(this.pool, {
-          stage: 'scrape',
-          level: 'error',
-          source_id: source.id,
-          duration_ms: Date.now() - startMs,
-          message: scrapeRes.errorReason ?? 'Firecrawl scrape failed',
-          details: { consecutive_failures: nextFailures, status: nextStatus },
-        });
-        return;
-      }
-
+    if (!scrapeRes.ok) {
+      const nextFailures = source.consecutive_failures + 1;
+      const nextStatus = nextFailures >= 5 ? 'paused' : source.status;
       await this.pool.query(
-        `UPDATE sources SET consecutive_failures = 0, last_polled_at = NOW() WHERE id = $1::int`,
+        `UPDATE sources
+         SET consecutive_failures = $2::int,
+             status = $3::text,
+             last_polled_at = NOW()
+         WHERE id = $1::int`,
+        [source.id, nextFailures, nextStatus]
+      );
+      await logPipelineEvent(this.pool, {
+        stage: 'scrape',
+        level: 'error',
+        source_id: source.id,
+        duration_ms: Date.now() - startMs,
+        message: scrapeRes.errorReason ?? 'Firecrawl scrape failed',
+        details: { consecutive_failures: nextFailures, status: nextStatus },
+      });
+      return `Scrape failed (${scrapeRes.errorReason ?? 'HTTP error'})`;
+    }
+
+    await this.pool.query(
+      `UPDATE sources SET consecutive_failures = 0, last_polled_at = NOW() WHERE id = $1::int`,
+      [source.id]
+    );
+
+    const mdHash = createHash('sha256').update(scrapeRes.markdown).digest('hex');
+    const allowedTags = await this.loadAllowedTags();
+
+    // Static HTML Hub Lease Renewal & Stub Draining
+    if (source.last_markdown_hash && mdHash === source.last_markdown_hash) {
+      await this.pool.query(
+        `UPDATE items
+         SET last_seen_at = NOW(),
+             expires_at = CASE
+               WHEN entity_type = 'event' AND rrule IS NOT NULL AND rrule_until IS NULL
+               THEN NOW() + INTERVAL '35 days'
+               ELSE expires_at
+             END
+         WHERE source_id = $1::int AND (expires_at IS NULL OR expires_at > NOW())`,
+        [source.id]
+      );
+      await this.pool.query(
+        `UPDATE seen_urls su
+         SET last_seen_at = NOW()
+         FROM items i
+         WHERE su.canonical_item_id = i.id
+           AND i.source_id = $1::int
+           AND (i.expires_at IS NULL OR i.expires_at > NOW())`,
         [source.id]
       );
 
-      const mdHash = createHash('sha256').update(scrapeRes.markdown).digest('hex');
-      const allowedTags = await this.loadAllowedTags();
-
-      // Static HTML Hub Lease Renewal & Stub Draining
-      if (source.last_markdown_hash && mdHash === source.last_markdown_hash) {
-        await this.pool.query(
-          `UPDATE items
-           SET last_seen_at = NOW(),
-               expires_at = CASE
-                 WHEN entity_type = 'event' AND rrule IS NOT NULL AND rrule_until IS NULL
-                 THEN NOW() + INTERVAL '35 days'
-                 ELSE expires_at
-               END
-           WHERE source_id = $1::int AND (expires_at IS NULL OR expires_at > NOW())`,
-          [source.id]
-        );
-        await this.pool.query(
-          `UPDATE seen_urls su
-           SET last_seen_at = NOW()
-           FROM items i
-           WHERE su.canonical_item_id = i.id
-             AND i.source_id = $1::int
-             AND (i.expires_at IS NULL OR i.expires_at > NOW())`,
-          [source.id]
-        );
-
-        const stubsRes = await this.pool.query<Record<string, any>>(
-          `SELECT *
-           FROM items
-           WHERE source_id = $1::int
-             AND is_leaf_enriched = FALSE
-             AND url NOT LIKE ($2::text || '#item-%')
-             AND (expires_at IS NULL OR expires_at > NOW())
-           ORDER BY id ASC
-           LIMIT 10`,
-          [source.id, source.url.split('#')[0]]
-        );
-
-        if (stubsRes.rows.length > 0) {
-          const stubCandidates: CandidatePrePersist[] = stubsRes.rows.map((r) => ({
-            urlHash: r.url_hash,
-            isStub: true,
-            item: {
-              url: r.url,
-              entity_type: r.entity_type,
-              title: r.title,
-              summary: r.summary,
-              image_url: r.image_url,
-              published_at: new Date(r.published_at).toISOString(),
-              starts_at: r.starts_at ? new Date(r.starts_at).toISOString() : null,
-              ends_at: r.ends_at ? new Date(r.ends_at).toISOString() : null,
-              is_all_day: Boolean(r.is_all_day),
-              timezone: r.timezone,
-              rrule: r.rrule,
-              rrule_until: r.rrule_until ? new Date(r.rrule_until).toISOString() : null,
-              location_name: r.location_name,
-              location_address: r.location_address,
-              is_remote: Boolean(r.is_remote),
-              price: r.price !== null ? Number(r.price) : null,
-              is_free: Boolean(r.is_free),
-              tags: r.tags ?? [],
-              attributes: r.attributes ?? {},
-              raw_text: r.raw_text,
-              is_leaf_enriched: false,
-              content_hash: r.content_hash,
-            },
-          }));
-          await this.processCandidateItems(source, stubCandidates, allowedTags);
-        }
-
-        await logPipelineEvent(this.pool, {
-          stage: 'scrape',
-          level: 'info',
-          source_id: source.id,
-          items_in: stubsRes.rows.length,
-          items_out: stubsRes.rows.length,
-          duration_ms: Date.now() - startMs,
-          message: `Unchanged hub markdown hash; renewed leases & drained ${stubsRes.rows.length} stubs`,
-        });
-        return;
-      }
-
-      const extracted = await this.ollama.extractFromMarkdown({
-        sourceUrl: source.url,
-        sourceName: source.name,
-        timezoneHint: source.timezone_hint,
-        regionHint: source.region_hint,
-        markdown: scrapeRes.markdown,
-        allowedTags,
-      });
-
-      // Only auto-tombstone page_type === 'leaf' when is_verified_hub === FALSE
-      if (
-        extracted.page_type === 'leaf' &&
-        !source.is_verified_hub &&
-        extracted.items.length <= 1
-      ) {
-        await this.pool.query(
-          `UPDATE sources
-           SET status = 'rejected',
-               reject_reason = 'Auto-rejected single leaf page (not a recurring multi-item hub)',
-               last_markdown_hash = $2::text
-           WHERE id = $1::int`,
-          [source.id, mdHash]
-        );
-        await logPipelineEvent(this.pool, {
-          stage: 'extract',
-          level: 'warn',
-          source_id: source.id,
-          items_in: extracted.items.length,
-          items_out: 0,
-          duration_ms: Date.now() - startMs,
-          message: `Tombstoned unverified leaf source ${source.url}`,
-        });
-        return;
-      }
-
-      const nowIso = new Date().toISOString();
-      const candidates: CandidatePrePersist[] = [];
-      for (const raw of extracted.items) {
-        const built = this.buildCandidateFromExtracted(
-          raw,
-          source,
-          nowIso,
-          null,
-          false
-        );
-        if (built) candidates.push(built);
-      }
-
-      const becameVerified = source.is_verified_hub || candidates.length >= 3;
-      await this.pool.query(
-        `UPDATE sources
-         SET last_markdown_hash = $2::text,
-             is_verified_hub = $3::boolean,
-             empty_polls = CASE WHEN $4::int = 0 THEN empty_polls + 1 ELSE 0 END
-         WHERE id = $1::int`,
-        [source.id, mdHash, becameVerified, candidates.length]
+      const stubsRes = await this.pool.query<Record<string, any>>(
+        `SELECT *
+         FROM items
+         WHERE source_id = $1::int
+           AND is_leaf_enriched = FALSE
+           AND url NOT LIKE ($2::text || '#item-%')
+           AND (expires_at IS NULL OR expires_at > NOW())
+         ORDER BY id ASC
+         LIMIT 10`,
+        [source.id, source.url.split('#')[0]]
       );
 
-      const outCount = await this.processCandidateItems(source, candidates, allowedTags);
+      if (stubsRes.rows.length > 0) {
+        const stubCandidates: CandidatePrePersist[] = stubsRes.rows.map((r) => ({
+          urlHash: r.url_hash,
+          isStub: true,
+          item: {
+            url: r.url,
+            entity_type: r.entity_type,
+            title: r.title,
+            summary: r.summary,
+            image_url: r.image_url,
+            published_at: new Date(r.published_at).toISOString(),
+            starts_at: r.starts_at ? new Date(r.starts_at).toISOString() : null,
+            ends_at: r.ends_at ? new Date(r.ends_at).toISOString() : null,
+            is_all_day: Boolean(r.is_all_day),
+            timezone: r.timezone,
+            rrule: r.rrule,
+            rrule_until: r.rrule_until ? new Date(r.rrule_until).toISOString() : null,
+            location_name: r.location_name,
+            location_address: r.location_address,
+            is_remote: Boolean(r.is_remote),
+            price: r.price !== null ? Number(r.price) : null,
+            is_free: Boolean(r.is_free),
+            tags: r.tags ?? [],
+            attributes: r.attributes ?? {},
+            raw_text: r.raw_text,
+            is_leaf_enriched: false,
+            content_hash: r.content_hash,
+          },
+        }));
+        await this.processCandidateItems(source, stubCandidates, allowedTags, ctx);
+      }
+
       await logPipelineEvent(this.pool, {
         stage: 'scrape',
+        level: 'info',
+        source_id: source.id,
+        items_in: stubsRes.rows.length,
+        items_out: stubsRes.rows.length,
+        duration_ms: Date.now() - startMs,
+        message: `Unchanged hub markdown hash; renewed leases & drained ${stubsRes.rows.length} stubs`,
+      });
+      return `Unchanged page hash (drained ${stubsRes.rows.length} stubs)`;
+    }
+
+    ctx.update({
+      current_step: `Extracting structured posts with ${this.config.ollamaChatModel} from ${source.url}`,
+      target_url: source.url,
+      uses_gpu: true,
+    });
+    const extracted = await this.ollama.extractFromMarkdown({
+      sourceUrl: source.url,
+      sourceName: source.name,
+      timezoneHint: source.timezone_hint,
+      regionHint: source.region_hint,
+      markdown: scrapeRes.markdown,
+      allowedTags,
+      signal: ctx.signal,
+      onChunkProgress: (chunkIndex, totalChunks) => {
+        ctx.update({
+          current_step:
+            totalChunks > 1
+              ? `Extracting chunk ${chunkIndex}/${totalChunks} with ${this.config.ollamaChatModel} from ${source.url}`
+              : `Extracting structured posts with ${this.config.ollamaChatModel} from ${source.url}`,
+          target_url: source.url,
+          progress_current: chunkIndex,
+          progress_total: totalChunks,
+          uses_gpu: true,
+        });
+      },
+    });
+
+    // Only auto-tombstone page_type === 'leaf' when is_verified_hub === FALSE
+    if (
+      extracted.page_type === 'leaf' &&
+      !source.is_verified_hub &&
+      extracted.items.length <= 1
+    ) {
+      await this.pool.query(
+        `UPDATE sources
+         SET status = 'rejected',
+             reject_reason = 'Auto-rejected single leaf page (not a recurring multi-item hub)',
+             last_markdown_hash = $2::text
+         WHERE id = $1::int`,
+        [source.id, mdHash]
+      );
+      await logPipelineEvent(this.pool, {
+        stage: 'extract',
+        level: 'warn',
+        source_id: source.id,
+        items_in: extracted.items.length,
+        items_out: 0,
+        duration_ms: Date.now() - startMs,
+        message: `Tombstoned unverified leaf source ${source.url}`,
+      });
+      return `Auto-rejected single leaf page (${source.name})`;
+    }
+
+    const nowIso = new Date().toISOString();
+    const candidates: CandidatePrePersist[] = [];
+    for (const raw of extracted.items) {
+      const built = this.buildCandidateFromExtracted(
+        raw,
+        source,
+        nowIso,
+        null,
+        false
+      );
+      if (built) candidates.push(built);
+    }
+
+    const becameVerified = source.is_verified_hub || candidates.length >= 3;
+    await this.pool.query(
+      `UPDATE sources
+       SET last_markdown_hash = $2::text,
+           is_verified_hub = $3::boolean,
+           empty_polls = CASE WHEN $4::int = 0 THEN empty_polls + 1 ELSE 0 END
+       WHERE id = $1::int`,
+      [source.id, mdHash, becameVerified, candidates.length]
+    );
+
+    const outCount = await this.processCandidateItems(source, candidates, allowedTags, ctx);
+    await logPipelineEvent(this.pool, {
+      stage: 'scrape',
+      level: 'info',
+      source_id: source.id,
+      items_in: candidates.length,
+      items_out: outCount,
+      duration_ms: Date.now() - startMs,
+      message: `Scraped & extracted ${outCount}/${candidates.length} items from ${source.name}`,
+    });
+    return `Scraped & updated ${outCount}/${candidates.length} items`;
+  }
+
+  async pollScrapeSource(source: SourceRow): Promise<void> {
+    return this.jobs.enqueueSafe(
+      {
+        type: 'poll_source',
+        label: `Polling scrape source: ${source.name}`,
+        current_step: `Fetching ${source.url}`,
+        target_url: source.url,
+        uses_gpu: true,
+      },
+      undefined,
+      async (ctx) => {
+        const summary = await this.pollScrapeSourceInternal(source, ctx);
+        return { result: undefined, summary };
+      }
+    ).promise;
+  }
+
+  private async pollIcalSourceInternal(
+    source: SourceRow,
+    ctx: JobExecutionContext
+  ): Promise<string> {
+    const startMs = Date.now();
+    try {
+      ctx.update({
+        current_step: `Downloading .ics calendar feed: ${source.url}`,
+        target_url: source.url,
+        uses_gpu: false,
+      });
+      const res = await ssrfSafeFetch(source.url, {
+        timeoutMs: 15_000,
+        maxBytes: 8 * 1024 * 1024,
+        headers: { Accept: 'text/calendar, text/plain;q=0.9, */*;q=0.5' },
+        signal: ctx.signal,
+      });
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        throw new Error(`iCal HTTP ${res.statusCode}`);
+      }
+
+      const grouped = parseIcsCalendarText(res.body.toString('utf8'), {
+        sourceUrl: source.url,
+        timezoneHint: source.timezone_hint,
+      });
+
+      // Expire any cancelled RECURRENCE-ID exception rows without expiring master
+      if (grouped.expireUrls.length > 0) {
+        const expireHashes = grouped.expireUrls.map((u) => hashUrl(u));
+        await this.pool.query(
+          `UPDATE items
+           SET expires_at = NOW(),
+               attributes = jsonb_set(COALESCE(attributes, '{}'::jsonb), '{status}', '"cancelled"')
+           WHERE url_hash = ANY($1::text[])`,
+          [expireHashes]
+        );
+      }
+
+      const allowedTags = await this.loadAllowedTags();
+      const nowIso = new Date().toISOString();
+      const candidates: CandidatePrePersist[] = grouped.items.map((ev) => {
+        const tags = Array.from(new Set(source.auto_tags ?? [])).sort();
+        const base: Omit<ItemRecordShape, 'content_hash'> = {
+          url: ev.url,
+          entity_type: 'event',
+          title: ev.title,
+          summary: ev.summary,
+          image_url: null,
+          published_at: nowIso,
+          starts_at: ev.starts_at,
+          ends_at: ev.ends_at,
+          is_all_day: ev.is_all_day,
+          timezone: ev.timezone,
+          rrule: ev.rrule,
+          rrule_until: ev.rrule_until,
+          location_name: ev.location_name,
+          location_address: ev.location_address,
+          is_remote: false,
+          price: null,
+          is_free: false,
+          tags,
+          attributes: ev.attributes,
+          raw_text: ev.summary,
+          is_leaf_enriched: true,
+        };
+        return {
+          urlHash: hashUrl(ev.url),
+          isStub: false,
+          item: {
+            ...base,
+            content_hash: computeItemContentHash(base),
+          },
+        };
+      });
+
+      await this.pool.query(
+        `UPDATE sources
+         SET consecutive_failures = 0,
+             last_polled_at = NOW(),
+             empty_polls = CASE WHEN $2::int = 0 THEN empty_polls + 1 ELSE 0 END
+         WHERE id = $1::int`,
+        [source.id, candidates.length]
+      );
+
+      const outCount = await this.processCandidateItems(source, candidates, allowedTags, ctx);
+      await logPipelineEvent(this.pool, {
+        stage: 'ical',
         level: 'info',
         source_id: source.id,
         items_in: candidates.length,
         items_out: outCount,
         duration_ms: Date.now() - startMs,
-        message: `Scraped & extracted ${outCount}/${candidates.length} items from ${source.name}`,
+        message: `Polled iCal ${source.name}: ${outCount}/${candidates.length} updated`,
       });
-    });
+      return `Polled iCal (${outCount}/${candidates.length} events updated)`;
+    } catch (err) {
+      if (isAbortError(err)) throw err;
+      const nextFailures = source.consecutive_failures + 1;
+      const nextStatus = nextFailures >= 5 ? 'paused' : source.status;
+      await this.pool.query(
+        `UPDATE sources
+         SET consecutive_failures = $2::int, status = $3::text, last_polled_at = NOW()
+         WHERE id = $1::int`,
+        [source.id, nextFailures, nextStatus]
+      );
+      await logPipelineEvent(this.pool, {
+        stage: 'ical',
+        level: 'error',
+        source_id: source.id,
+        duration_ms: Date.now() - startMs,
+        message: `iCal poll failed: ${(err as Error).message}`,
+      });
+      return `iCal poll failed: ${(err as Error).message}`;
+    }
   }
 
   async pollIcalSource(source: SourceRow): Promise<void> {
-    return this.trackJob(async () => {
-      const startMs = Date.now();
-      try {
-        const res = await ssrfSafeFetch(source.url, {
-          timeoutMs: 15_000,
-          maxBytes: 8 * 1024 * 1024,
-          headers: { Accept: 'text/calendar, text/plain;q=0.9, */*;q=0.5' },
-        });
-        if (res.statusCode < 200 || res.statusCode >= 300) {
-          throw new Error(`iCal HTTP ${res.statusCode}`);
-        }
+    return this.jobs.enqueueSafe(
+      {
+        type: 'poll_source',
+        label: `Polling iCal calendar: ${source.name}`,
+        current_step: `Downloading ${source.url}`,
+        target_url: source.url,
+        uses_gpu: false,
+      },
+      undefined,
+      async (ctx) => {
+        const summary = await this.pollIcalSourceInternal(source, ctx);
+        return { result: undefined, summary };
+      }
+    ).promise;
+  }
 
-        const grouped = parseIcsCalendarText(res.body.toString('utf8'), {
-          sourceUrl: source.url,
-          timezoneHint: source.timezone_hint,
-        });
+  private async ingestMinifluxEntriesInternal(
+    entries: readonly MinifluxEntry[],
+    ctx: JobExecutionContext
+  ): Promise<number[]> {
+    if (entries.length === 0) return [];
+    const startMs = Date.now();
+    const allowedTags = await this.loadAllowedTags();
+    const processedEntryIds: number[] = [];
+    let seenIdx = 0;
 
-        // Expire any cancelled RECURRENCE-ID exception rows without expiring master
-        if (grouped.expireUrls.length > 0) {
-          const expireHashes = grouped.expireUrls.map((u) => hashUrl(u));
-          await this.pool.query(
-            `UPDATE items
-             SET expires_at = NOW(),
-                 attributes = jsonb_set(COALESCE(attributes, '{}'::jsonb), '{status}', '"cancelled"')
-             WHERE url_hash = ANY($1::text[])`,
-            [expireHashes]
-          );
-        }
+    // Group entries by Miniflux feed_id
+    const byFeed = new Map<number, MinifluxEntry[]>();
+    for (const e of entries) {
+      if (!e || !e.feed_id) continue;
+      let list = byFeed.get(e.feed_id);
+      if (!list) {
+        list = [];
+        byFeed.set(e.feed_id, list);
+      }
+      list.push(e);
+    }
 
-        const allowedTags = await this.loadAllowedTags();
-        const nowIso = new Date().toISOString();
-        const candidates: CandidatePrePersist[] = grouped.items.map((ev) => {
-          const tags = Array.from(new Set(source.auto_tags ?? [])).sort();
-          const base: Omit<ItemRecordShape, 'content_hash'> = {
-            url: ev.url,
-            entity_type: 'event',
-            title: ev.title,
-            summary: ev.summary,
-            image_url: null,
-            published_at: nowIso,
-            starts_at: ev.starts_at,
-            ends_at: ev.ends_at,
-            is_all_day: ev.is_all_day,
-            timezone: ev.timezone,
-            rrule: ev.rrule,
-            rrule_until: ev.rrule_until,
-            location_name: ev.location_name,
-            location_address: ev.location_address,
-            is_remote: false,
-            price: null,
-            is_free: false,
-            tags,
-            attributes: ev.attributes,
-            raw_text: ev.summary,
-            is_leaf_enriched: true,
-          };
-          return {
-            urlHash: hashUrl(ev.url),
-            isStub: false,
-            item: {
-              ...base,
-              content_hash: computeItemContentHash(base),
-            },
-          };
-        });
+    for (const [feedId, feedEntries] of Array.from(byFeed.entries())) {
+      ctx.throwIfAborted();
+      const sample = feedEntries[0];
+      const rawFeedUrl =
+        sample.feed?.feed_url || sample.feed?.site_url || `${this.config.minifluxUrl}/feeds/${feedId}`;
+      const canonFeedUrl = canonicalizeUrl(rawFeedUrl) ?? rawFeedUrl;
 
-        await this.pool.query(
-          `UPDATE sources
-           SET consecutive_failures = 0,
-               last_polled_at = NOW(),
-               empty_polls = CASE WHEN $2::int = 0 THEN empty_polls + 1 ELSE 0 END
-           WHERE id = $1::int`,
-          [source.id, candidates.length]
+      let sourceRes = await this.pool.query<SourceRow>(
+        `SELECT id, name, url, source_type, miniflux_feed_id, status, is_verified_hub,
+                auto_tags, timezone_hint, region_hint,
+                CASE WHEN default_coords IS NOT NULL THEN ST_Y(default_coords::geometry) ELSE NULL END AS default_lat,
+                CASE WHEN default_coords IS NOT NULL THEN ST_X(default_coords::geometry) ELSE NULL END AS default_lng,
+                last_markdown_hash, consecutive_failures, empty_polls, poll_interval_mins
+         FROM sources
+         WHERE miniflux_feed_id = $1::bigint OR url = $2::text
+         LIMIT 1`,
+        [feedId, canonFeedUrl]
+      );
+
+      let source = sourceRes.rows[0];
+      if (!source) {
+        const inserted = await this.pool.query<SourceRow>(
+          `INSERT INTO sources (name, url, source_type, miniflux_feed_id, status)
+           VALUES ($1::text, $2::text, 'rss', $3::bigint, 'active')
+           ON CONFLICT (url) DO UPDATE SET miniflux_feed_id = COALESCE(sources.miniflux_feed_id, EXCLUDED.miniflux_feed_id)
+           RETURNING id, name, url, source_type, miniflux_feed_id, status, is_verified_hub,
+                     auto_tags, timezone_hint, region_hint,
+                     NULL::float8 AS default_lat, NULL::float8 AS default_lng,
+                     last_markdown_hash, consecutive_failures, empty_polls, poll_interval_mins`,
+          [(sample.feed?.title || `Miniflux Feed #${feedId}`).slice(0, 140), canonFeedUrl, feedId]
         );
+        source = inserted.rows[0];
+      }
 
-        const outCount = await this.processCandidateItems(source, candidates, allowedTags);
+      if (!source || source.status !== 'active') {
+        // Drop entries if tombstoned or paused, still mark read so Miniflux queue stays clean
+        processedEntryIds.push(...feedEntries.map((e) => e.id));
+        continue;
+      }
+
+      const candidates: CandidatePrePersist[] = [];
+      for (const entry of feedEntries) {
+        ctx.throwIfAborted();
+        seenIdx += 1;
+        const canonEntryUrl = canonicalizeUrl(entry.url, source.url);
+        if (!canonEntryUrl) {
+          processedEntryIds.push(entry.id);
+          continue;
+        }
+        const urlHash = hashUrl(canonEntryUrl);
+        const fp = computeRssFingerprint(entry.title, entry.content, entry.enclosures);
+
+        // Fast pre-LLM fingerprint check
+        const suCheck = await this.pool.query<{ rss_fingerprint: string | null }>(
+          `SELECT rss_fingerprint FROM seen_urls WHERE url_hash = $1::text`,
+          [urlHash]
+        );
+        if (suCheck.rows.length > 0 && suCheck.rows[0].rss_fingerprint === fp) {
+          await this.pool.query(
+            `UPDATE seen_urls SET last_seen_at = NOW() WHERE url_hash = $1::text`,
+            [urlHash]
+          );
+          processedEntryIds.push(entry.id);
+          continue;
+        }
+
+        const enclosureImg = entry.enclosures?.find((enc) =>
+          /^image\/(jpeg|png|webp|gif|avif)$/i.test(enc.mime_type ?? '')
+        )?.url;
+
+        const mdSnippet = `# ${entry.title}\nURL: ${canonEntryUrl}\n${enclosureImg ? `Image: ${enclosureImg}\n` : ''}\n${entry.content ?? ''}`;
+        try {
+          ctx.update({
+            current_step: `Extracting RSS item ${seenIdx}/${entries.length} with ${this.config.ollamaChatModel} from ${canonEntryUrl}`,
+            target_url: canonEntryUrl,
+            progress_current: seenIdx,
+            progress_total: entries.length,
+            uses_gpu: true,
+          });
+          const extracted = await this.ollama.extractFromMarkdown({
+            sourceUrl: canonEntryUrl,
+            sourceName: source.name,
+            timezoneHint: source.timezone_hint,
+            regionHint: source.region_hint,
+            markdown: mdSnippet,
+            allowedTags,
+            isLeafScrape: true,
+            signal: ctx.signal,
+          });
+          const pubIso = entry.published_at
+            ? new Date(entry.published_at).toISOString()
+            : new Date().toISOString();
+
+          if (extracted.items.length > 0) {
+            const raw = extracted.items[0];
+            const isReddit = isRedditHost(canonEntryUrl);
+            const built = this.buildCandidateFromExtracted(
+              {
+                ...raw,
+                url: canonEntryUrl,
+                image_url: raw.image_url || enclosureImg || null,
+                // Late-2026 Reddit constraint: never 1-hop Reddit links; fail open using Google Alert snippet
+                is_stub: isReddit ? false : raw.is_stub,
+              },
+              source,
+              pubIso,
+              (entry.content ?? '').slice(0, 10_000),
+              isReddit ? true : !raw.is_stub,
+              fp
+            );
+            if (built) candidates.push(built);
+          }
+        } catch (err) {
+          if (isAbortError(err)) throw err;
+          // Leave unread if Ollama is unreachable so hourly reconciler retries cleanly!
+          continue;
+        }
+        processedEntryIds.push(entry.id);
+      }
+
+      if (candidates.length > 0) {
+        const outCount = await this.processCandidateItems(source, candidates, allowedTags, ctx);
         await logPipelineEvent(this.pool, {
-          stage: 'ical',
+          stage: 'miniflux',
           level: 'info',
           source_id: source.id,
-          items_in: candidates.length,
+          items_in: feedEntries.length,
           items_out: outCount,
           duration_ms: Date.now() - startMs,
-          message: `Polled iCal ${source.name}: ${outCount}/${candidates.length} updated`,
-        });
-      } catch (err) {
-        const nextFailures = source.consecutive_failures + 1;
-        const nextStatus = nextFailures >= 5 ? 'paused' : source.status;
-        await this.pool.query(
-          `UPDATE sources
-           SET consecutive_failures = $2::int, status = $3::text, last_polled_at = NOW()
-           WHERE id = $1::int`,
-          [source.id, nextFailures, nextStatus]
-        );
-        await logPipelineEvent(this.pool, {
-          stage: 'ical',
-          level: 'error',
-          source_id: source.id,
-          duration_ms: Date.now() - startMs,
-          message: `iCal poll failed: ${(err as Error).message}`,
+          message: `Ingested ${outCount}/${feedEntries.length} Miniflux entries for ${source.name}`,
         });
       }
-    });
+    }
+
+    return processedEntryIds;
   }
 
   async ingestMinifluxEntries(entries: readonly MinifluxEntry[]): Promise<number[]> {
     if (entries.length === 0) return [];
-    return this.trackJob(async () => {
-      const startMs = Date.now();
-      const allowedTags = await this.loadAllowedTags();
-      const processedEntryIds: number[] = [];
-
-      // Group entries by Miniflux feed_id
-      const byFeed = new Map<number, MinifluxEntry[]>();
-      for (const e of entries) {
-        if (!e || !e.feed_id) continue;
-        let list = byFeed.get(e.feed_id);
-        if (!list) {
-          list = [];
-          byFeed.set(e.feed_id, list);
-        }
-        list.push(e);
+    const firstFeedTitle = entries[0]?.feed?.title;
+    const label = firstFeedTitle
+      ? `Ingesting ${entries.length} RSS item(s) from ${firstFeedTitle}`
+      : `Ingesting ${entries.length} RSS/Atom item(s) from Miniflux`;
+    return this.jobs.enqueueSafe(
+      {
+        type: 'miniflux',
+        label,
+        current_step: `Preparing ${entries.length} RSS item(s)`,
+        target_url: entries[0]?.url ?? null,
+        progress_current: 0,
+        progress_total: entries.length,
+        uses_gpu: true,
+      },
+      [],
+      async (ctx) => {
+        const doneIds = await this.ingestMinifluxEntriesInternal(entries, ctx);
+        return {
+          result: doneIds,
+          summary: `Processed ${doneIds.length}/${entries.length} RSS entries`,
+        };
       }
+    ).promise;
+  }
 
-      for (const [feedId, feedEntries] of Array.from(byFeed.entries())) {
-        const sample = feedEntries[0];
-        const rawFeedUrl =
-          sample.feed?.feed_url || sample.feed?.site_url || `${this.config.minifluxUrl}/feeds/${feedId}`;
-        const canonFeedUrl = canonicalizeUrl(rawFeedUrl) ?? rawFeedUrl;
+  private async reconcileMinifluxAndSelfHealInternal(ctx: JobExecutionContext): Promise<string> {
+    const startMs = Date.now();
+    let reconciledCount = 0;
+    // 1. Reconcile unread Miniflux entries
+    try {
+      ctx.update({
+        current_step: 'Checking Miniflux for unread RSS/Atom entries…',
+        uses_gpu: false,
+      });
+      const unread = await this.miniflux.getUnreadEntries(100, ctx.signal);
+      if (unread.length > 0) {
+        const doneIds = await this.ingestMinifluxEntriesInternal(unread, ctx);
+        reconciledCount = doneIds.length;
+        if (doneIds.length > 0) {
+          await this.miniflux.markEntriesRead(doneIds, ctx.signal);
+        }
+      }
+    } catch (err) {
+      if (isAbortError(err)) throw err;
+      await logPipelineEvent(this.pool, {
+        stage: 'sync',
+        level: 'warn',
+        message: `Miniflux hourly reconcile skipped: ${(err as Error).message}`,
+      });
+    }
 
-        let sourceRes = await this.pool.query<SourceRow>(
-          `SELECT id, name, url, source_type, miniflux_feed_id, status, is_verified_hub,
-                  auto_tags, timezone_hint, region_hint,
-                  CASE WHEN default_coords IS NOT NULL THEN ST_Y(default_coords::geometry) ELSE NULL END AS default_lat,
-                  CASE WHEN default_coords IS NOT NULL THEN ST_X(default_coords::geometry) ELSE NULL END AS default_lng,
-                  last_markdown_hash, consecutive_failures, empty_polls, poll_interval_mins
-           FROM sources
-           WHERE miniflux_feed_id = $1::bigint OR url = $2::text
-           LIMIT 1`,
-          [feedId, canonFeedUrl]
+    // 2. Self-heal NULL embeddings across tags, feeds (cardinality(seed_topics) > 0), and active items
+    let healedCount = 0;
+    try {
+      ctx.throwIfAborted();
+      const nullTags = await this.pool.query<{
+        slug: string;
+        name: string;
+        definition: string;
+      }>(`SELECT slug, name, definition FROM tags WHERE tag_embedding IS NULL LIMIT 50`);
+      if (nullTags.rows.length > 0) {
+        ctx.update({
+          current_step: `Self-healing ${nullTags.rows.length} missing tag embeddings (${this.config.ollamaEmbedModel})`,
+          uses_gpu: true,
+        });
+        const vecs = await this.ollama.embedBatch(
+          nullTags.rows.map((t) => formatTagEmbedInput(t)),
+          ctx.signal
         );
-
-        let source = sourceRes.rows[0];
-        if (!source) {
-          const inserted = await this.pool.query<SourceRow>(
-            `INSERT INTO sources (name, url, source_type, miniflux_feed_id, status)
-             VALUES ($1::text, $2::text, 'rss', $3::bigint, 'active')
-             ON CONFLICT (url) DO UPDATE SET miniflux_feed_id = COALESCE(sources.miniflux_feed_id, EXCLUDED.miniflux_feed_id)
-             RETURNING id, name, url, source_type, miniflux_feed_id, status, is_verified_hub,
-                       auto_tags, timezone_hint, region_hint,
-                       NULL::float8 AS default_lat, NULL::float8 AS default_lng,
-                       last_markdown_hash, consecutive_failures, empty_polls, poll_interval_mins`,
-            [(sample.feed?.title || `Miniflux Feed #${feedId}`).slice(0, 140), canonFeedUrl, feedId]
+        for (let i = 0; i < nullTags.rows.length; i++) {
+          await this.pool.query(
+            `UPDATE tags SET tag_embedding = $2::halfvec(1024) WHERE slug = $1::text`,
+            [nullTags.rows[i].slug, toPgHalfvecLiteral(vecs[i])]
           );
-          source = inserted.rows[0];
-        }
-
-        if (!source || source.status !== 'active') {
-          // Drop entries if tombstoned or paused, still mark read so Miniflux queue stays clean
-          processedEntryIds.push(...feedEntries.map((e) => e.id));
-          continue;
-        }
-
-        const candidates: CandidatePrePersist[] = [];
-        for (const entry of feedEntries) {
-          const canonEntryUrl = canonicalizeUrl(entry.url, source.url);
-          if (!canonEntryUrl) {
-            processedEntryIds.push(entry.id);
-            continue;
-          }
-          const urlHash = hashUrl(canonEntryUrl);
-          const fp = computeRssFingerprint(entry.title, entry.content, entry.enclosures);
-
-          // Fast pre-LLM fingerprint check
-          const suCheck = await this.pool.query<{ rss_fingerprint: string | null }>(
-            `SELECT rss_fingerprint FROM seen_urls WHERE url_hash = $1::text`,
-            [urlHash]
-          );
-          if (suCheck.rows.length > 0 && suCheck.rows[0].rss_fingerprint === fp) {
-            await this.pool.query(
-              `UPDATE seen_urls SET last_seen_at = NOW() WHERE url_hash = $1::text`,
-              [urlHash]
-            );
-            processedEntryIds.push(entry.id);
-            continue;
-          }
-
-          const enclosureImg = entry.enclosures?.find((enc) =>
-            /^image\/(jpeg|png|webp|gif|avif)$/i.test(enc.mime_type ?? '')
-          )?.url;
-
-          const mdSnippet = `# ${entry.title}\nURL: ${canonEntryUrl}\n${enclosureImg ? `Image: ${enclosureImg}\n` : ''}\n${entry.content ?? ''}`;
-          try {
-            const extracted = await this.ollama.extractFromMarkdown({
-              sourceUrl: canonEntryUrl,
-              sourceName: source.name,
-              timezoneHint: source.timezone_hint,
-              regionHint: source.region_hint,
-              markdown: mdSnippet,
-              allowedTags,
-              isLeafScrape: true,
-            });
-            const pubIso = entry.published_at
-              ? new Date(entry.published_at).toISOString()
-              : new Date().toISOString();
-
-            if (extracted.items.length > 0) {
-              const raw = extracted.items[0];
-              const isReddit = isRedditHost(canonEntryUrl);
-              const built = this.buildCandidateFromExtracted(
-                {
-                  ...raw,
-                  url: canonEntryUrl,
-                  image_url: raw.image_url || enclosureImg || null,
-                  // Late-2026 Reddit constraint: never 1-hop Reddit links; fail open using Google Alert snippet
-                  is_stub: isReddit ? false : raw.is_stub,
-                },
-                source,
-                pubIso,
-                (entry.content ?? '').slice(0, 10_000),
-                isReddit ? true : !raw.is_stub,
-                fp
-              );
-              if (built) candidates.push(built);
-            }
-          } catch {
-            // Leave unread if Ollama is unreachable so hourly reconciler retries cleanly!
-            continue;
-          }
-          processedEntryIds.push(entry.id);
-        }
-
-        if (candidates.length > 0) {
-          const outCount = await this.processCandidateItems(source, candidates, allowedTags);
-          await logPipelineEvent(this.pool, {
-            stage: 'miniflux',
-            level: 'info',
-            source_id: source.id,
-            items_in: feedEntries.length,
-            items_out: outCount,
-            duration_ms: Date.now() - startMs,
-            message: `Ingested ${outCount}/${feedEntries.length} Miniflux entries for ${source.name}`,
-          });
+          healedCount++;
         }
       }
 
-      return processedEntryIds;
-    });
+      ctx.throwIfAborted();
+      const nullFeeds = await this.pool.query<{ id: number; seed_topics: string[] }>(
+        `SELECT id, seed_topics FROM feeds WHERE seed_embedding IS NULL AND cardinality(seed_topics) > 0 LIMIT 50`
+      );
+      if (nullFeeds.rows.length > 0) {
+        ctx.update({
+          current_step: `Self-healing ${nullFeeds.rows.length} missing feed topic embeddings (${this.config.ollamaEmbedModel})`,
+          uses_gpu: true,
+        });
+        const vecs = await this.ollama.embedBatch(
+          nullFeeds.rows.map((f) => formatFeedSeedEmbedInput(f.seed_topics)),
+          ctx.signal
+        );
+        for (let i = 0; i < nullFeeds.rows.length; i++) {
+          await this.pool.query(
+            `UPDATE feeds SET seed_embedding = $2::halfvec(1024) WHERE id = $1::int`,
+            [nullFeeds.rows[i].id, toPgHalfvecLiteral(vecs[i])]
+          );
+          healedCount++;
+        }
+      }
+
+      ctx.throwIfAborted();
+      const nullItems = await this.pool.query<{
+        id: number;
+        entity_type: EntityType;
+        title: string;
+        summary: string | null;
+        location_name: string | null;
+        tags: string[];
+        attributes: ItemAttributes;
+      }>(
+        `SELECT id, entity_type, title, summary, location_name, tags, attributes
+         FROM items
+         WHERE embedding IS NULL AND (expires_at IS NULL OR expires_at > NOW())
+         ORDER BY id DESC
+         LIMIT 50`
+      );
+      if (nullItems.rows.length > 0) {
+        ctx.update({
+          current_step: `Self-healing ${nullItems.rows.length} missing item embeddings (${this.config.ollamaEmbedModel})`,
+          uses_gpu: true,
+        });
+        const vecs = await this.ollama.embedBatch(
+          nullItems.rows.map((it) => formatItemEmbedInput(it)),
+          ctx.signal
+        );
+        for (let i = 0; i < nullItems.rows.length; i++) {
+          await this.pool.query(
+            `UPDATE items SET embedding = $2::halfvec(1024) WHERE id = $1::bigint`,
+            [nullItems.rows[i].id, toPgHalfvecLiteral(vecs[i])]
+          );
+          healedCount++;
+        }
+      }
+
+      if (healedCount > 0) {
+        await logPipelineEvent(this.pool, {
+          stage: 'embed',
+          level: 'info',
+          items_in: healedCount,
+          items_out: healedCount,
+          duration_ms: Date.now() - startMs,
+          message: `Hourly self-healer embedded ${healedCount} NULL rows`,
+        });
+      }
+    } catch (err) {
+      if (isAbortError(err)) throw err;
+      await logPipelineEvent(this.pool, {
+        stage: 'embed',
+        level: 'warn',
+        duration_ms: Date.now() - startMs,
+        message: `Self-healer embed pass failed: ${(err as Error).message}`,
+      });
+    }
+    return `Reconciled ${reconciledCount} RSS item(s), healed ${healedCount} embedding(s)`;
   }
 
   async reconcileMinifluxAndSelfHeal(): Promise<void> {
-    return this.trackJob(async () => {
-      const startMs = Date.now();
-      // 1. Reconcile unread Miniflux entries
-      try {
-        const unread = await this.miniflux.getUnreadEntries(100);
-        if (unread.length > 0) {
-          const doneIds = await this.ingestMinifluxEntries(unread);
-          if (doneIds.length > 0) {
-            await this.miniflux.markEntriesRead(doneIds);
-          }
-        }
-      } catch (err) {
-        await logPipelineEvent(this.pool, {
-          stage: 'sync',
-          level: 'warn',
-          message: `Miniflux hourly reconcile skipped: ${(err as Error).message}`,
-        });
+    return this.jobs.enqueueSafe(
+      {
+        type: 'reconcile',
+        label: 'RSS reconciliation & missing-embedding self-healer',
+        current_step: 'Checking unread RSS entries & missing vectors',
+        uses_gpu: true,
+      },
+      undefined,
+      async (ctx) => {
+        const summary = await this.reconcileMinifluxAndSelfHealInternal(ctx);
+        return { result: undefined, summary };
       }
-
-      // 2. Self-heal NULL embeddings across tags, feeds (cardinality(seed_topics) > 0), and active items
-      let healedCount = 0;
-      try {
-        const nullTags = await this.pool.query<{
-          slug: string;
-          name: string;
-          definition: string;
-        }>(`SELECT slug, name, definition FROM tags WHERE tag_embedding IS NULL LIMIT 50`);
-        if (nullTags.rows.length > 0) {
-          const vecs = await this.ollama.embedBatch(
-            nullTags.rows.map((t) => formatTagEmbedInput(t))
-          );
-          for (let i = 0; i < nullTags.rows.length; i++) {
-            await this.pool.query(
-              `UPDATE tags SET tag_embedding = $2::halfvec(1024) WHERE slug = $1::text`,
-              [nullTags.rows[i].slug, toPgHalfvecLiteral(vecs[i])]
-            );
-            healedCount++;
-          }
-        }
-
-        const nullFeeds = await this.pool.query<{ id: number; seed_topics: string[] }>(
-          `SELECT id, seed_topics FROM feeds WHERE seed_embedding IS NULL AND cardinality(seed_topics) > 0 LIMIT 50`
-        );
-        if (nullFeeds.rows.length > 0) {
-          const vecs = await this.ollama.embedBatch(
-            nullFeeds.rows.map((f) => formatFeedSeedEmbedInput(f.seed_topics))
-          );
-          for (let i = 0; i < nullFeeds.rows.length; i++) {
-            await this.pool.query(
-              `UPDATE feeds SET seed_embedding = $2::halfvec(1024) WHERE id = $1::int`,
-              [nullFeeds.rows[i].id, toPgHalfvecLiteral(vecs[i])]
-            );
-            healedCount++;
-          }
-        }
-
-        const nullItems = await this.pool.query<{
-          id: number;
-          entity_type: EntityType;
-          title: string;
-          summary: string | null;
-          location_name: string | null;
-          tags: string[];
-          attributes: ItemAttributes;
-        }>(
-          `SELECT id, entity_type, title, summary, location_name, tags, attributes
-           FROM items
-           WHERE embedding IS NULL AND (expires_at IS NULL OR expires_at > NOW())
-           ORDER BY id DESC
-           LIMIT 50`
-        );
-        if (nullItems.rows.length > 0) {
-          const vecs = await this.ollama.embedBatch(
-            nullItems.rows.map((it) => formatItemEmbedInput(it))
-          );
-          for (let i = 0; i < nullItems.rows.length; i++) {
-            await this.pool.query(
-              `UPDATE items SET embedding = $2::halfvec(1024) WHERE id = $1::bigint`,
-              [nullItems.rows[i].id, toPgHalfvecLiteral(vecs[i])]
-            );
-            healedCount++;
-          }
-        }
-
-        if (healedCount > 0) {
-          await logPipelineEvent(this.pool, {
-            stage: 'embed',
-            level: 'info',
-            items_in: healedCount,
-            items_out: healedCount,
-            duration_ms: Date.now() - startMs,
-            message: `Hourly self-healer embedded ${healedCount} NULL rows`,
-          });
-        }
-      } catch (err) {
-        await logPipelineEvent(this.pool, {
-          stage: 'embed',
-          level: 'warn',
-          duration_ms: Date.now() - startMs,
-          message: `Self-healer embed pass failed: ${(err as Error).message}`,
-        });
-      }
-    });
+    ).promise;
   }
 
   private async loadFeedRowForQuery(feedId: number): Promise<{
@@ -1442,90 +1640,122 @@ export class PipelineEngine {
     return { feed, posProtos, negProtos };
   }
 
-  async syncFeedRules(feedId: number): Promise<void> {
-    return this.trackJob(async () => {
-      const startMs = Date.now();
-      const loaded = await this.loadFeedRowForQuery(feedId);
-      if (!loaded) return;
-      const { feed, posProtos, negProtos } = loaded;
+  private async syncFeedRulesInternal(
+    feedId: number,
+    ctx?: JobExecutionContext
+  ): Promise<string> {
+    ctx?.throwIfAborted();
+    const startMs = Date.now();
+    const loaded = await this.loadFeedRowForQuery(feedId);
+    if (!loaded) return 'Feed not found';
+    const { feed, posProtos, negProtos } = loaded;
 
-      if (feed.custom_rules.length > 0) {
-        // Find top 4W-filtered candidates regardless of current rule verdict
-        const preQuery = compileFeedStreamSql({
-          feed,
-          positivePrototypes: posProtos,
-          negativePrototypes: negProtos,
-          asOfTs: new Date().toISOString(),
-          refreshSeed: 0,
-          limit: 50,
-          offset: 0,
-          forAlerts: false,
-          skipCustomRules: true,
-        });
+    let verifiedCount = 0;
+    if (feed.custom_rules.length > 0) {
+      // Find top 4W-filtered candidates regardless of current rule verdict
+      const preQuery = compileFeedStreamSql({
+        feed,
+        positivePrototypes: posProtos,
+        negativePrototypes: negProtos,
+        asOfTs: new Date().toISOString(),
+        refreshSeed: 0,
+        limit: 50,
+        offset: 0,
+        forAlerts: false,
+        skipCustomRules: true,
+      });
 
-        const candRes = await this.pool.query<Record<string, any>>(
-          preQuery.sql,
-          preQuery.values
-        );
+      const candRes = await this.pool.query<Record<string, any>>(
+        preQuery.sql,
+        preQuery.values
+      );
 
-        let verifiedCount = 0;
-        for (const item of candRes.rows) {
-          for (const rule of feed.custom_rules as CustomRule[]) {
-            const check = await this.pool.query<{ verdict: string }>(
-              `SELECT verdict FROM rule_verifications
-               WHERE item_id = $1::bigint AND rule_hash = $2::text AND content_hash = $3::text`,
-              [item.id, rule.rule_hash, item.content_hash]
+      for (let i = 0; i < candRes.rows.length; i++) {
+        ctx?.throwIfAborted();
+        const item = candRes.rows[i];
+        for (const rule of feed.custom_rules as CustomRule[]) {
+          ctx?.throwIfAborted();
+          const check = await this.pool.query<{ verdict: string }>(
+            `SELECT verdict FROM rule_verifications
+             WHERE item_id = $1::bigint AND rule_hash = $2::text AND content_hash = $3::text`,
+            [item.id, rule.rule_hash, item.content_hash]
+          );
+          if (check.rows.length > 0) continue;
+
+          try {
+            ctx?.update({
+              current_step: `Evaluating AI rule (${i + 1}/${candRes.rows.length}) with ${this.config.ollamaChatModel} for "${feed.name}"`,
+              target_url: item.url ?? null,
+              progress_current: i + 1,
+              progress_total: candRes.rows.length,
+              uses_gpu: true,
+            });
+            const itemDesc = `[${item.entity_type}] ${item.title}\nSummary: ${item.summary ?? ''}\nLocation: ${item.location_name ?? 'N/A'}\nPrice: ${item.is_free ? 'Free' : item.price ?? 'Unpriced'}\nTags: ${(item.tags ?? []).join(', ')}\nAttributes: ${JSON.stringify(item.attributes ?? {})}`;
+            const verdictRes = await this.ollama.verifyCustomRule({
+              rulePrompt: rule.prompt,
+              itemText: itemDesc,
+              signal: ctx?.signal,
+            });
+            await this.pool.query(
+              `INSERT INTO rule_verifications (item_id, rule_hash, content_hash, verdict, reason, verified_at)
+               VALUES ($1::bigint, $2::text, $3::text, $4::text, $5::text, NOW())
+               ON CONFLICT (item_id, rule_hash) DO UPDATE
+                 SET content_hash = EXCLUDED.content_hash,
+                     verdict = EXCLUDED.verdict,
+                     reason = EXCLUDED.reason,
+                     verified_at = NOW()`,
+              [
+                item.id,
+                rule.rule_hash,
+                item.content_hash,
+                verdictRes.verdict,
+                verdictRes.reason,
+              ]
             );
-            if (check.rows.length > 0) continue;
-
-            try {
-              const itemDesc = `[${item.entity_type}] ${item.title}\nSummary: ${item.summary ?? ''}\nLocation: ${item.location_name ?? 'N/A'}\nPrice: ${item.is_free ? 'Free' : item.price ?? 'Unpriced'}\nTags: ${(item.tags ?? []).join(', ')}\nAttributes: ${JSON.stringify(item.attributes ?? {})}`;
-              const verdictRes = await this.ollama.verifyCustomRule({
-                rulePrompt: rule.prompt,
-                itemText: itemDesc,
-              });
-              await this.pool.query(
-                `INSERT INTO rule_verifications (item_id, rule_hash, content_hash, verdict, reason, verified_at)
-                 VALUES ($1::bigint, $2::text, $3::text, $4::text, $5::text, NOW())
-                 ON CONFLICT (item_id, rule_hash) DO UPDATE
-                   SET content_hash = EXCLUDED.content_hash,
-                       verdict = EXCLUDED.verdict,
-                       reason = EXCLUDED.reason,
-                       verified_at = NOW()`,
-                [
-                  item.id,
-                  rule.rule_hash,
-                  item.content_hash,
-                  verdictRes.verdict,
-                  verdictRes.reason,
-                ]
-              );
-              verifiedCount++;
-            } catch {
-              // leave unverified for next retry
-            }
+            verifiedCount++;
+          } catch (err) {
+            if (isAbortError(err)) throw err;
+            // leave unverified for next retry
           }
         }
-
-        if (verifiedCount > 0) {
-          await logPipelineEvent(this.pool, {
-            stage: 'rules',
-            level: 'info',
-            items_in: candRes.rows.length,
-            items_out: verifiedCount,
-            duration_ms: Date.now() - startMs,
-            message: `Verified ${verifiedCount} custom rule checks for feed ${feed.slug}`,
-          });
-        }
       }
 
-      if (feed.push_notify) {
-        await this.evaluateFeedAlerts(feedId);
+      if (verifiedCount > 0) {
+        await logPipelineEvent(this.pool, {
+          stage: 'rules',
+          level: 'info',
+          items_in: candRes.rows.length,
+          items_out: verifiedCount,
+          duration_ms: Date.now() - startMs,
+          message: `Verified ${verifiedCount} custom rule checks for feed ${feed.slug}`,
+        });
       }
-    });
+    }
+
+    if (feed.push_notify) {
+      await this.evaluateFeedAlerts(feedId, ctx?.signal);
+    }
+
+    return `Verified ${verifiedCount} rule check(s) for ${feed.name}`;
   }
 
-  async evaluateFeedAlerts(feedId: number): Promise<void> {
+  async syncFeedRules(feedId: number): Promise<void> {
+    return this.jobs.enqueueSafe(
+      {
+        type: 'rules',
+        label: `Evaluating custom AI rules (feed #${feedId})`,
+        current_step: 'Loading candidate posts for custom AI rules',
+        uses_gpu: true,
+      },
+      undefined,
+      async (ctx) => {
+        const summary = await this.syncFeedRulesInternal(feedId, ctx);
+        return { result: undefined, summary };
+      }
+    ).promise;
+  }
+
+  async evaluateFeedAlerts(feedId: number, signal?: AbortSignal): Promise<void> {
     const loaded = await this.loadFeedRowForQuery(feedId);
     if (!loaded || !loaded.feed.push_notify) return;
 
@@ -1554,12 +1784,15 @@ export class PipelineEngine {
         row.eff_price !== null;
       const titlePrefix = isPriceDrop ? `[Price Drop -> $${row.eff_price}]` : `[${probPct}%]`;
 
-      const delivered = await this.ntfy.sendAlert({
-        title: `${titlePrefix} ${loaded.feed.name}: ${row.title}`,
-        message: row.summary || row.location_name || row.url,
-        clickUrl: row.url,
-        tags: row.tags ?? [],
-      });
+      const delivered = await this.ntfy.sendAlert(
+        {
+          title: `${titlePrefix} ${loaded.feed.name}: ${row.title}`,
+          message: row.summary || row.location_name || row.url,
+          clickUrl: row.url,
+          tags: row.tags ?? [],
+        },
+        signal
+      );
 
       if (delivered || !this.config.ntfyUrl) {
         await this.pool.query(
@@ -1586,13 +1819,31 @@ export class PipelineEngine {
     }
   }
 
-  async syncAllActiveFeedsRulesAndAlerts(): Promise<void> {
+  private async syncAllActiveFeedsRulesAndAlertsInternal(
+    ctx?: JobExecutionContext
+  ): Promise<void> {
     const feeds = await this.pool.query<{ id: number }>(
       `SELECT id FROM feeds WHERE is_active = TRUE AND (jsonb_array_length(custom_rules) > 0 OR push_notify = TRUE)`
     );
     for (const f of feeds.rows) {
-      await this.syncFeedRules(f.id);
+      ctx?.throwIfAborted();
+      await this.syncFeedRulesInternal(f.id, ctx);
     }
+  }
+
+  async syncAllActiveFeedsRulesAndAlerts(): Promise<void> {
+    return this.jobs.enqueueSafe(
+      {
+        type: 'rules',
+        label: 'Evaluating custom AI rules & push alerts across active feeds',
+        uses_gpu: true,
+      },
+      undefined,
+      async (ctx) => {
+        await this.syncAllActiveFeedsRulesAndAlertsInternal(ctx);
+        return { result: undefined, summary: 'Evaluated active feed rules & alerts' };
+      }
+    ).promise;
   }
 
   async backfillTagRetroactive(tag: {
@@ -1601,86 +1852,150 @@ export class PipelineEngine {
     definition: string;
     embeddingLiteral: string;
   }): Promise<void> {
-    return this.trackJob(async () => {
-      const startMs = Date.now();
-      try {
-        const candidatesRes = await this.pool.query<{
-          id: number;
-          title: string;
-          summary: string | null;
-        }>(`SELECT id, title, summary FROM match_items_for_tag($1::halfvec(1024), 150)`, [
-          tag.embeddingLiteral,
-        ]);
+    return this.jobs.enqueueSafe(
+      {
+        type: 'tag_backfill',
+        label: `Backfilling tag #${tag.slug} across existing posts`,
+        current_step: `Matching candidate posts for #${tag.slug}`,
+        uses_gpu: true,
+      },
+      undefined,
+      async (ctx) => {
+        const startMs = Date.now();
+        try {
+          const candidatesRes = await this.pool.query<{
+            id: number;
+            title: string;
+            summary: string | null;
+          }>(`SELECT id, title, summary FROM match_items_for_tag($1::halfvec(1024), 150)`, [
+            tag.embeddingLiteral,
+          ]);
 
-        const matchedIds: number[] = [];
-        for (let i = 0; i < candidatesRes.rows.length; i += 25) {
-          const batch = candidatesRes.rows.slice(i, i + 25);
-          const ids = await this.ollama.verifyTagBatch({
-            tagSlug: tag.slug,
-            tagName: tag.name,
-            tagDefinition: tag.definition,
-            candidates: batch,
+          const matchedIds: number[] = [];
+          const totalBatches = Math.max(1, Math.ceil(candidatesRes.rows.length / 25));
+          for (let i = 0; i < candidatesRes.rows.length; i += 25) {
+            ctx.throwIfAborted();
+            const batchIdx = Math.floor(i / 25) + 1;
+            ctx.update({
+              current_step: `Verifying tag #${tag.slug} batch ${batchIdx}/${totalBatches} with ${this.config.ollamaChatModel}`,
+              progress_current: batchIdx,
+              progress_total: totalBatches,
+              uses_gpu: true,
+            });
+            const batch = candidatesRes.rows.slice(i, i + 25);
+            const ids = await this.ollama.verifyTagBatch({
+              tagSlug: tag.slug,
+              tagName: tag.name,
+              tagDefinition: tag.definition,
+              candidates: batch,
+              signal: ctx.signal,
+            });
+            matchedIds.push(...ids);
+          }
+
+          if (matchedIds.length > 0) {
+            await this.pool.query(
+              `UPDATE items
+               SET tags = (SELECT ARRAY(SELECT DISTINCT unnest(array_append(tags, $2::text)) ORDER BY 1))
+               WHERE id = ANY($1::bigint[]) AND NOT (tags @> ARRAY[$2::text]::text[])`,
+              [matchedIds, tag.slug]
+            );
+          }
+
+          await this.syncAllActiveFeedsRulesAndAlertsInternal(ctx);
+          await logPipelineEvent(this.pool, {
+            stage: 'sync',
+            level: 'info',
+            items_in: candidatesRes.rows.length,
+            items_out: matchedIds.length,
+            duration_ms: Date.now() - startMs,
+            message: `Retroactively backfilled tag "${tag.slug}" onto ${matchedIds.length} items`,
           });
-          matchedIds.push(...ids);
+          return {
+            result: undefined,
+            summary: `Tagged ${matchedIds.length} matching post(s) with #${tag.slug}`,
+          };
+        } catch (err) {
+          if (isAbortError(err)) throw err;
+          await logPipelineEvent(this.pool, {
+            stage: 'sync',
+            level: 'warn',
+            duration_ms: Date.now() - startMs,
+            message: `Tag backfill failed for ${tag.slug}: ${(err as Error).message}`,
+          });
+          return {
+            result: undefined,
+            summary: `Tag backfill failed: ${(err as Error).message}`,
+          };
         }
-
-        if (matchedIds.length > 0) {
-          await this.pool.query(
-            `UPDATE items
-             SET tags = (SELECT ARRAY(SELECT DISTINCT unnest(array_append(tags, $2::text)) ORDER BY 1))
-             WHERE id = ANY($1::bigint[]) AND NOT (tags @> ARRAY[$2::text]::text[])`,
-            [matchedIds, tag.slug]
-          );
-        }
-
-        await this.syncAllActiveFeedsRulesAndAlerts();
-        await logPipelineEvent(this.pool, {
-          stage: 'sync',
-          level: 'info',
-          items_in: candidatesRes.rows.length,
-          items_out: matchedIds.length,
-          duration_ms: Date.now() - startMs,
-          message: `Retroactively backfilled tag "${tag.slug}" onto ${matchedIds.length} items`,
-        });
-      } catch (err) {
-        await logPipelineEvent(this.pool, {
-          stage: 'sync',
-          level: 'warn',
-          duration_ms: Date.now() - startMs,
-          message: `Tag backfill failed for ${tag.slug}: ${(err as Error).message}`,
-        });
       }
-    });
+    ).promise;
   }
 
-  async runAutonomousScout(): Promise<number> {
-    return this.trackJob(async () => {
-      const startMs = Date.now();
-      const feedsRes = await this.pool.query<{
-        id: number;
-        name: string;
-        seed_topics: string[];
-        center_name: string | null;
-        allowed_types: EntityType[];
-      }>(
-        `SELECT id, name, seed_topics, center_name, allowed_types
-         FROM feeds
-         WHERE is_active = TRUE AND auto_scout = TRUE`
-      );
+  public enqueueAutonomousScout(): { jobId: string; promise: Promise<number> } {
+    return this.jobs.enqueueSafe(
+      {
+        type: 'scout',
+        label: 'Auto-Scout: discovering new websites via SearXNG',
+        current_step: 'Loading feeds with Auto-Discover enabled…',
+        uses_gpu: false,
+      },
+      0,
+      async (ctx) => {
+        const startMs = Date.now();
+        const feedsRes = await this.pool.query<{
+          id: number;
+          name: string;
+          seed_topics: string[];
+          center_name: string | null;
+          allowed_types: EntityType[];
+        }>(
+          `SELECT id, name, seed_topics, center_name, allowed_types
+           FROM feeds
+           WHERE is_active = TRUE AND auto_scout = TRUE`
+        );
 
-      let discoveredCount = 0;
+        const searchPlan: Array<{
+          feed: (typeof feedsRes.rows)[number];
+          phrase: string;
+        }> = [];
+        for (const feed of feedsRes.rows) {
+          for (const phrase of compileNaturalScoutPhrases(feed)) {
+            searchPlan.push({ feed, phrase });
+          }
+        }
 
-      for (const feed of feedsRes.rows) {
-        const phrases = compileNaturalScoutPhrases(feed);
-        for (const phrase of phrases) {
+        let discoveredCount = 0;
+        ctx.update({
+          progress_current: 0,
+          progress_total: searchPlan.length,
+          current_step:
+            searchPlan.length === 0
+              ? 'No feeds have Auto-Discover enabled'
+              : `Prepared ${searchPlan.length} SearXNG search phrase(s)`,
+        });
+
+        for (let idx = 0; idx < searchPlan.length; idx++) {
+          ctx.throwIfAborted();
+          const { feed, phrase } = searchPlan[idx];
+          ctx.update({
+            current_step: `Searching SearXNG (${idx + 1}/${searchPlan.length}): "${phrase}"`,
+            target_url: null,
+            progress_current: idx + 1,
+            progress_total: searchPlan.length,
+            uses_gpu: false,
+          });
+
           let results;
           try {
-            results = await this.searxng.search(phrase);
-          } catch {
+            results = await this.searxng.search(phrase, ctx.signal);
+          } catch (err) {
+            if (isAbortError(err)) throw err;
             continue;
           }
 
           for (const hit of results.slice(0, 5)) {
+            ctx.throwIfAborted();
             const canonUrl = canonicalizeUrl(hit.url);
             if (!canonUrl || isRedditHost(canonUrl)) continue;
 
@@ -1692,9 +2007,15 @@ export class PipelineEngine {
             if (existingHub.rows.length > 0) continue;
 
             try {
+              ctx.update({
+                current_step: `Probing candidate website (${idx + 1}/${searchPlan.length}): ${canonUrl}`,
+                target_url: canonUrl,
+                uses_gpu: false,
+              });
               const probe = await ssrfSafeFetch(canonUrl, {
                 timeoutMs: 10_000,
                 maxBytes: 512 * 1024,
+                signal: ctx.signal,
               });
               if (probe.statusCode < 200 || probe.statusCode >= 300) continue;
 
@@ -1713,7 +2034,12 @@ export class PipelineEngine {
 
               // 2. Direct RSS/Atom XML
               if (/rss|atom|xml/i.test(ct)) {
-                const mfId = await this.miniflux.createFeed(canonUrl).catch(() => null);
+                const mfId = await this.miniflux
+                  .createFeed(canonUrl, 1, ctx.signal)
+                  .catch((err) => {
+                    if (isAbortError(err)) throw err;
+                    return null;
+                  });
                 await this.pool.query(
                   `INSERT INTO sources (name, url, source_type, miniflux_feed_id, status, region_hint)
                    VALUES ($1::text, $2::text, 'rss', $3::bigint, 'active', $4::text)
@@ -1735,7 +2061,12 @@ export class PipelineEngine {
                   );
                   if (altExisting.rows.length > 0) continue;
 
-                  const mfId = await this.miniflux.createFeed(altFeedUrl).catch(() => null);
+                  const mfId = await this.miniflux
+                    .createFeed(altFeedUrl, 1, ctx.signal)
+                    .catch((err) => {
+                      if (isAbortError(err)) throw err;
+                      return null;
+                    });
                   await this.pool.query(
                     `INSERT INTO sources (name, url, source_type, miniflux_feed_id, status, region_hint)
                      VALUES ($1::text, $2::text, 'rss', $3::bigint, 'active', $4::text)
@@ -1753,26 +2084,121 @@ export class PipelineEngine {
                   discoveredCount++;
                 }
               }
-            } catch {
+            } catch (err) {
+              if (isAbortError(err)) throw err;
               // skip unreachable/SSRF-blocked scout hits
             }
           }
         }
-      }
 
-      await logPipelineEvent(this.pool, {
-        stage: 'scout',
-        level: 'info',
-        items_in: feedsRes.rows.length,
-        items_out: discoveredCount,
-        duration_ms: Date.now() - startMs,
-        message: `Autonomous scout registered ${discoveredCount} new sources`,
-      });
-      return discoveredCount;
-    });
+        await logPipelineEvent(this.pool, {
+          stage: 'scout',
+          level: 'info',
+          items_in: feedsRes.rows.length,
+          items_out: discoveredCount,
+          duration_ms: Date.now() - startMs,
+          message: `Autonomous scout discovered ${discoveredCount} new source(s) (ready for scheduled or per-source polling)`,
+        });
+        return {
+          result: discoveredCount,
+          summary: `Discovered ${discoveredCount} new source${discoveredCount === 1 ? '' : 's'}`,
+        };
+      }
+    );
+  }
+
+  async runAutonomousScout(): Promise<number> {
+    return this.enqueueAutonomousScout().promise;
+  }
+
+  public enqueuePollAllSources(options?: {
+    forceAll?: boolean;
+    includeReconcile?: boolean;
+  }): { jobId: string; promise: Promise<number> } {
+    const forceAll = Boolean(options?.forceAll);
+    const includeReconcile = Boolean(options?.includeReconcile);
+    // Controlled batch limit: scheduled 5-min ticks drain at most 3 due sources per cycle
+    // so newly scouted sources never cause a 25-source GPU storm.
+    const batchLimit = forceAll ? 25 : 3;
+
+    return this.jobs.enqueueSafe(
+      {
+        type: 'poll_all',
+        label: forceAll
+          ? 'Manual poll: active websites, calendars & RSS'
+          : 'Scheduled poll: due websites & calendars',
+        current_step: 'Querying due sources…',
+        uses_gpu: true,
+      },
+      0,
+      async (ctx) => {
+        const res = await this.pool.query<SourceRow>(
+          `SELECT
+             id, name, url, source_type, miniflux_feed_id, status, is_verified_hub,
+             auto_tags, timezone_hint, region_hint,
+             CASE WHEN default_coords IS NOT NULL THEN ST_Y(default_coords::geometry) ELSE NULL END AS default_lat,
+             CASE WHEN default_coords IS NOT NULL THEN ST_X(default_coords::geometry) ELSE NULL END AS default_lng,
+             last_markdown_hash, consecutive_failures, empty_polls, poll_interval_mins
+           FROM sources
+           WHERE status = 'active'
+             AND source_type IN ('scrape', 'ical')
+             AND (
+               $1::boolean
+               OR last_polled_at IS NULL
+               OR last_polled_at <= NOW() - make_interval(mins => poll_interval_mins)
+             )
+           ORDER BY last_polled_at ASC NULLS FIRST
+           LIMIT $2::int`,
+          [forceAll, batchLimit]
+        );
+
+        ctx.update({
+          progress_current: 0,
+          progress_total: res.rows.length,
+          current_step:
+            res.rows.length === 0
+              ? 'No scrape or iCal sources currently due'
+              : `Polling ${res.rows.length} source(s)…`,
+        });
+
+        for (let i = 0; i < res.rows.length; i++) {
+          ctx.throwIfAborted();
+          const src = res.rows[i];
+          src.timezone_hint = normalizeIanaTimezone(src.timezone_hint, 'America/Los_Angeles');
+          ctx.update({
+            label: `${forceAll ? 'Manual poll' : 'Scheduled poll'} (${i + 1}/${res.rows.length}): ${src.name}`,
+            target_url: src.url,
+            progress_current: i + 1,
+            progress_total: res.rows.length,
+          });
+          if (src.source_type === 'ical') {
+            await this.pollIcalSourceInternal(src, ctx);
+          } else if (src.source_type === 'scrape') {
+            await this.pollScrapeSourceInternal(src, ctx);
+          }
+        }
+
+        if (includeReconcile) {
+          ctx.throwIfAborted();
+          await this.reconcileMinifluxAndSelfHealInternal(ctx);
+        }
+
+        return {
+          result: res.rows.length,
+          summary: `Polled ${res.rows.length} source${res.rows.length === 1 ? '' : 's'}${includeReconcile ? ' + RSS/embeddings reconciled' : ''}`,
+        };
+      }
+    );
   }
 
   async pollAllDueSources(forceAll = false): Promise<number> {
+    if (!forceAll && this.jobs.hasActiveOrQueuedType('poll_all')) {
+      return 0;
+    }
+    return this.enqueuePollAllSources({ forceAll, includeReconcile: false }).promise;
+  }
+
+  public async lookupSourceById(sourceId: number): Promise<SourceRow | null> {
     const res = await this.pool.query<SourceRow>(
       `SELECT
          id, name, url, source_type, miniflux_feed_id, status, is_verified_hub,
@@ -1781,85 +2207,145 @@ export class PipelineEngine {
          CASE WHEN default_coords IS NOT NULL THEN ST_X(default_coords::geometry) ELSE NULL END AS default_lng,
          last_markdown_hash, consecutive_failures, empty_polls, poll_interval_mins
        FROM sources
-       WHERE status = 'active'
-         AND source_type IN ('scrape', 'ical')
-         AND (
-           $1::boolean
-           OR last_polled_at IS NULL
-           OR last_polled_at <= NOW() - make_interval(mins => poll_interval_mins)
-         )
-       ORDER BY last_polled_at ASC NULLS FIRST
-       LIMIT 25`,
-      [forceAll]
+       WHERE id = $1::int`,
+      [sourceId]
     );
+    if (res.rows.length === 0) return null;
+    const src = res.rows[0];
+    src.timezone_hint = normalizeIanaTimezone(src.timezone_hint, 'America/Los_Angeles');
+    return src;
+  }
 
-    for (const src of res.rows) {
-      src.timezone_hint = normalizeIanaTimezone(src.timezone_hint, 'America/Los_Angeles');
-      if (src.source_type === 'ical') {
-        await this.pollIcalSource(src);
-      } else if (src.source_type === 'scrape') {
-        await this.pollScrapeSource(src);
+  public enqueuePollSingleSource(source: SourceRow): {
+    jobId: string;
+    promise: Promise<string>;
+  } {
+    return this.jobs.enqueueSafe(
+      {
+        type: 'poll_source',
+        label: `Polling ${source.source_type} source: ${source.name}`,
+        current_step: `Starting poll for ${source.url}`,
+        target_url: source.url,
+        uses_gpu: source.source_type !== 'ical',
+      },
+      'Cancelled by user',
+      async (ctx) => {
+        if (source.source_type === 'ical') {
+          const summary = await this.pollIcalSourceInternal(source, ctx);
+          return { result: summary, summary };
+        }
+        if (source.source_type === 'scrape') {
+          const summary = await this.pollScrapeSourceInternal(source, ctx);
+          return { result: summary, summary };
+        }
+
+        // RSS source: fetch unread Miniflux entries matching this source's miniflux_feed_id or URL
+        ctx.update({
+          current_step: `Fetching unread RSS entries from Miniflux for ${source.name}`,
+          target_url: source.url,
+          uses_gpu: false,
+        });
+        const unread = await this.miniflux.getUnreadEntries(100, ctx.signal);
+        const matching = unread.filter((e) => {
+          if (source.miniflux_feed_id !== null && Number(e.feed_id) === Number(source.miniflux_feed_id)) {
+            return true;
+          }
+          const entryFeedUrl = e.feed?.feed_url ? canonicalizeUrl(e.feed.feed_url) : null;
+          return entryFeedUrl === source.url;
+        });
+
+        await this.pool.query(
+          `UPDATE sources SET last_polled_at = NOW() WHERE id = $1::int`,
+          [source.id]
+        );
+
+        if (matching.length === 0) {
+          return {
+            result: 'No unread RSS items waiting in Miniflux',
+            summary: 'No unread RSS items waiting in Miniflux',
+          };
+        }
+
+        const doneIds = await this.ingestMinifluxEntriesInternal(matching, ctx);
+        if (doneIds.length > 0) {
+          await this.miniflux.markEntriesRead(doneIds, ctx.signal);
+        }
+        const summary = `Ingested ${doneIds.length}/${matching.length} unread RSS item(s)`;
+        return { result: summary, summary };
       }
-    }
-
-    return res.rows.length;
+    );
   }
 
   /**
    * Nightly 3:30 AM GC executing the exact 4 non-destructive maintenance SQL statements.
    */
   async runNightlyGc(): Promise<void> {
-    return this.trackJob(async () => {
-      const startMs = Date.now();
-      const delItems = await this.pool.query(
-        `DELETE FROM items i
-         WHERE i.expires_at < NOW() - INTERVAL '24 hours'
-           AND NOT EXISTS (SELECT 1 FROM bookmarks b WHERE b.item_id = i.id)
-           AND NOT EXISTS (SELECT 1 FROM feed_interactions fi WHERE fi.item_id = i.id AND fi.reaction IS NOT NULL)`
-      );
+    return this.jobs.enqueueSafe(
+      {
+        type: 'gc',
+        label: 'Database cleanup (expired item garbage collection)',
+        current_step: 'Removing expired unbookmarked items & old logs…',
+        uses_gpu: false,
+      },
+      undefined,
+      async (ctx) => {
+        ctx.throwIfAborted();
+        const startMs = Date.now();
+        const delItems = await this.pool.query(
+          `DELETE FROM items i
+           WHERE i.expires_at < NOW() - INTERVAL '24 hours'
+             AND NOT EXISTS (SELECT 1 FROM bookmarks b WHERE b.item_id = i.id)
+             AND NOT EXISTS (SELECT 1 FROM feed_interactions fi WHERE fi.item_id = i.id AND fi.reaction IS NOT NULL)`
+        );
 
-      const trimRaw = await this.pool.query(
-        `UPDATE items i
-         SET raw_text = NULL
-         WHERE i.expires_at < NOW() - INTERVAL '24 hours'
-           AND i.raw_text IS NOT NULL
-           AND NOT EXISTS (SELECT 1 FROM bookmarks b WHERE b.item_id = i.id)`
-      );
+        const trimRaw = await this.pool.query(
+          `UPDATE items i
+           SET raw_text = NULL
+           WHERE i.expires_at < NOW() - INTERVAL '24 hours'
+             AND i.raw_text IS NOT NULL
+             AND NOT EXISTS (SELECT 1 FROM bookmarks b WHERE b.item_id = i.id)`
+        );
 
-      const delRules = await this.pool.query(
-        `DELETE FROM rule_verifications rv
-         WHERE NOT EXISTS (
-           SELECT 1
-           FROM feeds f, jsonb_array_elements(f.custom_rules) r
-           WHERE r->>'rule_hash' = rv.rule_hash
-         )`
-      );
+        const delRules = await this.pool.query(
+          `DELETE FROM rule_verifications rv
+           WHERE NOT EXISTS (
+             SELECT 1
+             FROM feeds f, jsonb_array_elements(f.custom_rules) r
+             WHERE r->>'rule_hash' = rv.rule_hash
+           )`
+        );
 
-      const delSeen = await this.pool.query(
-        `DELETE FROM seen_urls
-         WHERE last_seen_at < NOW() - INTERVAL '365 days'
-           AND canonical_item_id IS NULL`
-      );
+        const delSeen = await this.pool.query(
+          `DELETE FROM seen_urls
+           WHERE last_seen_at < NOW() - INTERVAL '365 days'
+             AND canonical_item_id IS NULL`
+        );
 
-      const delLogs = await this.pool.query(
-        `DELETE FROM pipeline_logs
-         WHERE created_at < NOW() - INTERVAL '7 days'`
-      );
+        const delLogs = await this.pool.query(
+          `DELETE FROM pipeline_logs
+           WHERE created_at < NOW() - INTERVAL '7 days'`
+        );
 
-      await logPipelineEvent(this.pool, {
-        stage: 'gc',
-        level: 'info',
-        items_out: delItems.rowCount ?? 0,
-        duration_ms: Date.now() - startMs,
-        message: 'Nightly 3:30 AM GC completed',
-        details: {
-          deleted_items: delItems.rowCount ?? 0,
-          trimmed_raw_text: trimRaw.rowCount ?? 0,
-          deleted_orphan_rules: delRules.rowCount ?? 0,
-          deleted_stale_seen_urls: delSeen.rowCount ?? 0,
-          deleted_old_logs: delLogs.rowCount ?? 0,
-        },
-      });
-    });
+        await logPipelineEvent(this.pool, {
+          stage: 'gc',
+          level: 'info',
+          items_out: delItems.rowCount ?? 0,
+          duration_ms: Date.now() - startMs,
+          message: 'Nightly 3:30 AM GC completed',
+          details: {
+            deleted_items: delItems.rowCount ?? 0,
+            trimmed_raw_text: trimRaw.rowCount ?? 0,
+            deleted_orphan_rules: delRules.rowCount ?? 0,
+            deleted_stale_seen_urls: delSeen.rowCount ?? 0,
+            deleted_old_logs: delLogs.rowCount ?? 0,
+          },
+        });
+
+        return {
+          result: undefined,
+          summary: `Deleted ${delItems.rowCount ?? 0} expired item(s), pruned ${delLogs.rowCount ?? 0} old log(s)`,
+        };
+      }
+    ).promise;
   }
 }

@@ -8,6 +8,7 @@ import {
 import { Type } from '@sinclair/typebox';
 import {
   ENTITY_TYPES,
+  PipelineStageSchema,
   applyCanopyVote,
   canonicalizeUrl,
   expandEventOccurrences,
@@ -27,6 +28,8 @@ import { createDbPool, type DbPoolLike } from './db/pool.js';
 import {
   BookmarkItemSchema,
   CalendarResponseSchema,
+  CancelAllJobsResponseSchema,
+  CancelJobResponseSchema,
   CreateSourceBodySchema,
   CreateTagBodySchema,
   ErrorResponseSchema,
@@ -34,7 +37,9 @@ import {
   FeedSchema,
   FilterFunnelResponseSchema,
   HealthResponseSchema,
+  HealthStageLogsResponseSchema,
   JobAckSchema,
+  JobsListResponseSchema,
   MapResponseSchema,
   PatchBookmarkBodySchema,
   PatchSourceBodySchema,
@@ -267,7 +272,7 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
       info: {
         title: 'paintel-api',
         description: 'Personal World-Model & Standing-Query Engine REST API',
-        version: '0.1.2',
+        version: '0.1.3',
       },
       components: {
         securitySchemes: {
@@ -406,7 +411,7 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
 
       return {
         status: pgOk && ollamaOk ? ('ok' as const) : ('degraded' as const),
-        version: '0.1.2',
+        version: '0.1.3',
         timestamp: new Date().toISOString(),
         services: {
           postgres: { ok: pgOk, latency_ms: pgLatency, detail: pgDetail },
@@ -436,6 +441,62 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
           stage: String(r.stage),
           source_id: r.source_id !== null ? Number(r.source_id) : null,
           message: String(r.message),
+        })),
+      };
+    }
+  );
+
+  app.get(
+    '/api/health/logs',
+    {
+      schema: {
+        tags: ['health'],
+        summary: 'Recent pipeline_logs entries with optional stage filter and joined source URL',
+        querystring: Type.Object({
+          stage: Type.Optional(PipelineStageSchema),
+          limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100, default: 25 })),
+        }),
+        response: { 200: HealthStageLogsResponseSchema },
+      },
+    },
+    async (req) => {
+      const stage = req.query.stage ?? null;
+      const limit = req.query.limit ?? 25;
+      const res = await pool.query<Record<string, any>>(
+        `SELECT
+           pl.id,
+           pl.created_at,
+           pl.stage,
+           pl.level,
+           pl.source_id,
+           s.name AS source_name,
+           s.url AS source_url,
+           pl.items_in,
+           pl.items_out,
+           pl.duration_ms,
+           pl.message
+         FROM pipeline_logs pl
+         LEFT JOIN sources s ON s.id = pl.source_id
+         WHERE ($1::text IS NULL OR pl.stage = $1::text)
+         ORDER BY pl.created_at DESC, pl.id DESC
+         LIMIT $2::int`,
+        [stage, limit]
+      );
+
+      return {
+        stage,
+        logs: res.rows.map((r) => ({
+          id: Number(r.id),
+          created_at: new Date(r.created_at).toISOString(),
+          stage: String(r.stage),
+          level: String(r.level),
+          source_id: r.source_id !== null && r.source_id !== undefined ? Number(r.source_id) : null,
+          source_name: r.source_name ?? null,
+          source_url: r.source_url ?? null,
+          items_in: Number(r.items_in ?? 0),
+          items_out: Number(r.items_out ?? 0),
+          duration_ms: r.duration_ms !== null && r.duration_ms !== undefined ? Number(r.duration_ms) : null,
+          message: String(r.message ?? ''),
         })),
       };
     }
@@ -1821,8 +1882,79 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
   );
 
   // ---------------------------------------------------------------------------
-  // 8. Manual Job Triggers & Miniflux Raw-Body HMAC Webhook
+  // 8. Live Job Manager, Per-Source Poll & Miniflux Raw-Body HMAC Webhook
   // ---------------------------------------------------------------------------
+  app.get(
+    '/api/jobs',
+    {
+      schema: {
+        tags: ['jobs'],
+        summary: 'List active, queued, and last 15 completed or cancelled background jobs',
+        response: { 200: JobsListResponseSchema },
+      },
+    },
+    async () => {
+      return pipeline.jobs.getSnapshot();
+    }
+  );
+
+  app.post(
+    '/api/jobs/:id/cancel',
+    {
+      schema: {
+        tags: ['jobs'],
+        summary: 'Abort a specific running or queued background job immediately',
+        params: Type.Object({ id: Type.String({ minLength: 1 }) }),
+        response: { 200: CancelJobResponseSchema },
+      },
+    },
+    async (req) => {
+      return pipeline.jobs.cancelJob(req.params.id);
+    }
+  );
+
+  app.post(
+    '/api/jobs/cancel-all',
+    {
+      schema: {
+        tags: ['jobs'],
+        summary: 'Clear pending job queue and abort all running background jobs immediately',
+        response: { 200: CancelAllJobsResponseSchema },
+      },
+    },
+    async () => {
+      return pipeline.jobs.cancelAll();
+    }
+  );
+
+  app.post(
+    '/api/sources/:id/poll',
+    {
+      schema: {
+        tags: ['sources', 'jobs'],
+        summary: 'Enqueue an immediate poll for a single source without polling all sources',
+        params: Type.Object({ id: Type.Integer({ minimum: 1 }) }),
+        response: { 202: JobAckSchema, 404: ErrorResponseSchema },
+      },
+    },
+    async (req, reply) => {
+      const src = await pipeline.lookupSourceById(req.params.id);
+      if (!src) {
+        return reply.code(404).send({
+          error: 'NotFound',
+          message: `Source #${req.params.id} not found`,
+        });
+      }
+      const handle = pipeline.enqueuePollSingleSource(src);
+      return reply.code(202).send({
+        accepted: true,
+        job: 'poll_source',
+        job_id: handle.jobId,
+        message: `Enqueued poll for "${src.name}" (${src.source_type})`,
+      });
+    }
+  );
+
   app.post(
     '/api/jobs/poll',
     {
@@ -1833,14 +1965,15 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
       },
     },
     async (_req, reply) => {
-      void (async () => {
-        await pipeline.pollAllDueSources(true);
-        await pipeline.reconcileMinifluxAndSelfHeal();
-      })();
+      const handle = pipeline.enqueuePollAllSources({
+        forceAll: true,
+        includeReconcile: true,
+      });
       return reply.code(202).send({
         accepted: true,
-        job: 'poll',
-        message: 'Enqueued immediate source poll and Miniflux reconciliation',
+        job: 'poll_all',
+        job_id: handle.jobId,
+        message: 'Enqueued immediate source poll and RSS reconciliation',
       });
     }
   );
@@ -1850,16 +1983,17 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
     {
       schema: {
         tags: ['jobs'],
-        summary: 'Trigger Autonomous Source Scout across active auto_scout feeds',
+        summary: 'Discover and register new websites via SearXNG (decoupled from immediate bulk scraping)',
         response: { 202: JobAckSchema },
       },
     },
     async (_req, reply) => {
-      void pipeline.runAutonomousScout();
+      const handle = pipeline.enqueueAutonomousScout();
       return reply.code(202).send({
         accepted: true,
         job: 'scout',
-        message: 'Enqueued Autonomous Source Scout run',
+        job_id: handle.jobId,
+        message: 'Enqueued Auto-Scout website discovery (discovered sources will be ingested at a controlled pace)',
       });
     }
   );

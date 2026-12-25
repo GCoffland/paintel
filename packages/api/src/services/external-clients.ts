@@ -1,5 +1,10 @@
 import pLimit from 'p-limit';
 import type { ApiConfig } from '../config.js';
+import {
+  abortableSleep,
+  composeAbortSignal,
+  throwIfAborted,
+} from '../workers/job-manager.js';
 
 export interface FirecrawlScrapeResult {
   ok: boolean;
@@ -12,7 +17,8 @@ export interface FirecrawlScrapeResult {
 export class FirecrawlClient {
   constructor(private readonly config: ApiConfig) {}
 
-  async scrape(targetUrl: string): Promise<FirecrawlScrapeResult> {
+  async scrape(targetUrl: string, signal?: AbortSignal): Promise<FirecrawlScrapeResult> {
+    throwIfAborted(signal);
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (this.config.firecrawlApiKey) {
       headers.Authorization = `Bearer ${this.config.firecrawlApiKey}`;
@@ -21,7 +27,7 @@ export class FirecrawlClient {
     const res = await fetch(`${this.config.firecrawlUrl}/v1/scrape`, {
       method: 'POST',
       headers,
-      signal: AbortSignal.timeout(60_000),
+      signal: composeAbortSignal(60_000, signal),
       body: JSON.stringify({
         url: targetUrl,
         formats: ['markdown', 'rawHtml'],
@@ -112,14 +118,14 @@ export class MinifluxClient {
     };
   }
 
-  async getUnreadEntries(limit = 100): Promise<MinifluxEntry[]> {
+  async getUnreadEntries(limit = 100, signal?: AbortSignal): Promise<MinifluxEntry[]> {
     if (!this.config.minifluxApiKey) return [];
     const res = await fetch(
       `${this.config.minifluxUrl}/v1/entries?status=unread&limit=${limit}`,
       {
         method: 'GET',
         headers: this.headers(),
-        signal: AbortSignal.timeout(15_000),
+        signal: composeAbortSignal(15_000, signal),
       }
     );
     if (!res.ok) {
@@ -129,12 +135,12 @@ export class MinifluxClient {
     return Array.isArray(body.entries) ? body.entries : [];
   }
 
-  async markEntriesRead(entryIds: readonly number[]): Promise<void> {
+  async markEntriesRead(entryIds: readonly number[], signal?: AbortSignal): Promise<void> {
     if (!this.config.minifluxApiKey || entryIds.length === 0) return;
     const res = await fetch(`${this.config.minifluxUrl}/v1/entries`, {
       method: 'PUT',
       headers: this.headers(),
-      signal: AbortSignal.timeout(15_000),
+      signal: composeAbortSignal(15_000, signal),
       body: JSON.stringify({
         entry_ids: [...entryIds],
         status: 'read',
@@ -145,11 +151,11 @@ export class MinifluxClient {
     }
   }
 
-  async createFeed(feedUrl: string, categoryId = 1): Promise<number> {
+  async createFeed(feedUrl: string, categoryId = 1, signal?: AbortSignal): Promise<number> {
     const res = await fetch(`${this.config.minifluxUrl}/v1/feeds`, {
       method: 'POST',
       headers: this.headers(),
-      signal: AbortSignal.timeout(20_000),
+      signal: composeAbortSignal(20_000, signal),
       body: JSON.stringify({
         feed_url: feedUrl,
         category_id: categoryId,
@@ -165,12 +171,12 @@ export class MinifluxClient {
     return body.feed_id;
   }
 
-  async deleteFeed(minifluxFeedId: number): Promise<void> {
+  async deleteFeed(minifluxFeedId: number, signal?: AbortSignal): Promise<void> {
     if (!this.config.minifluxApiKey) return;
     const res = await fetch(`${this.config.minifluxUrl}/v1/feeds/${minifluxFeedId}`, {
       method: 'DELETE',
       headers: this.headers(),
-      signal: AbortSignal.timeout(15_000),
+      signal: composeAbortSignal(15_000, signal),
     });
     if (!res.ok && res.status !== 404) {
       throw new Error(`Miniflux DELETE /v1/feeds/${minifluxFeedId} failed: HTTP ${res.status}`);
@@ -193,11 +199,13 @@ export class SearxngClient {
     private readonly minIntervalMs = 10_000
   ) {}
 
-  async search(query: string): Promise<SearxngSearchResult[]> {
+  async search(query: string, signal?: AbortSignal): Promise<SearxngSearchResult[]> {
+    throwIfAborted(signal);
     return this.mutex(async () => {
+      throwIfAborted(signal);
       const elapsed = Date.now() - this.lastQueryMs;
       if (elapsed < this.minIntervalMs) {
-        await new Promise((r) => setTimeout(r, this.minIntervalMs - elapsed));
+        await abortableSleep(this.minIntervalMs - elapsed, signal);
       }
 
       const u = new URL(`${this.config.searxngUrl}/search`);
@@ -207,7 +215,7 @@ export class SearxngClient {
       const res = await fetch(u.toString(), {
         method: 'GET',
         headers: { Accept: 'application/json' },
-        signal: AbortSignal.timeout(20_000),
+        signal: composeAbortSignal(20_000, signal),
       });
       this.lastQueryMs = Date.now();
 
@@ -223,12 +231,15 @@ export class SearxngClient {
 export class NtfyClient {
   constructor(private readonly config: ApiConfig) {}
 
-  async sendAlert(params: {
-    title: string;
-    message: string;
-    clickUrl: string;
-    tags?: string[];
-  }): Promise<boolean> {
+  async sendAlert(
+    params: {
+      title: string;
+      message: string;
+      clickUrl: string;
+      tags?: string[];
+    },
+    signal?: AbortSignal
+  ): Promise<boolean> {
     if (!this.config.ntfyUrl) return false;
     const headers: Record<string, string> = {
       Title: params.title.slice(0, 200),
@@ -248,7 +259,7 @@ export class NtfyClient {
         method: 'POST',
         headers,
         body: params.message,
-        signal: AbortSignal.timeout(10_000),
+        signal: composeAbortSignal(10_000, signal),
       }
     );
     return res.ok;

@@ -32,6 +32,8 @@
   const client = createPaintelClient();
 
   let toast = $state<string | null>(null);
+  let showHealthLinkInToast = $state(false);
+  let pollingSourceIds = $state<Record<number, boolean>>({});
 
   let tagName = $state('');
   let tagDef = $state('');
@@ -96,17 +98,39 @@
   async function runPollNow() {
     const res = await client.triggerPoll();
     toast = res.message;
+    showHealthLinkInToast = true;
   }
 
   async function runScoutNow() {
     const res = await client.triggerScout();
     toast = res.message;
+    showHealthLinkInToast = true;
+  }
+
+  async function runPollSingleSource(src: SourceItem) {
+    pollingSourceIds = { ...pollingSourceIds, [src.id]: true };
+    try {
+      const res = await client.pollSource(src.id);
+      toast = res.message;
+      showHealthLinkInToast = true;
+    } finally {
+      const next = { ...pollingSourceIds };
+      delete next[src.id];
+      pollingSourceIds = next;
+    }
   }
 </script>
 
 <div class="ts-wrap">
   {#if toast}
-    <div class="toast-bar">{toast}</div>
+    <div class="toast-bar">
+      <span>{toast}</span>
+      {#if showHealthLinkInToast}
+        <a href="/health" class="toast-link" data-sveltekit-noscroll>
+          View live progress or stop on System Health →
+        </a>
+      {/if}
+    </div>
   {/if}
 
   {#if section === 'tags' || section === 'all'}
@@ -146,8 +170,8 @@
       <div class="src-head">
         <h2>🌐 Ingestion Sources ({visibleSources.length})</h2>
         <div class="job-btns">
-          <button type="button" class="btn-primary" onclick={runPollNow}>⚡ Poll Sources Now</button>
-          <button type="button" onclick={runScoutNow}>🧭 Run Autonomous Scout</button>
+          <button type="button" class="btn-primary" onclick={runPollNow}>⚡ Poll All Active Sources</button>
+          <button type="button" onclick={runScoutNow}>🧭 Auto-Discover Websites</button>
         </div>
       </div>
 
@@ -212,6 +236,16 @@
             </div>
 
             <div class="src-actions">
+              {#if s.status !== 'rejected'}
+                <button
+                  type="button"
+                  class="btn-primary"
+                  disabled={Boolean(pollingSourceIds[s.id])}
+                  onclick={() => runPollSingleSource(s)}
+                >
+                  {pollingSourceIds[s.id] ? 'Enqueuing…' : '⚡ Poll This Source'}
+                </button>
+              {/if}
               {#if s.status !== 'active'}
                 <button type="button" onclick={() => setSourceStatus(s, 'active')}>Activate</button>
               {/if}
@@ -238,12 +272,21 @@
     gap: 1.2rem;
   }
   .toast-bar {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.6rem;
     background: rgba(52, 211, 153, 0.14);
     border: 1px solid var(--emerald);
     color: var(--emerald);
     padding: 0.6rem 0.9rem;
     border-radius: var(--radius-sm);
     font-size: 0.88rem;
+  }
+  .toast-link {
+    font-weight: 700;
+    color: var(--accent);
   }
   .panel {
     background: var(--bg-surface);

@@ -547,4 +547,165 @@ describe('paintel-api Fastify OpenAPI 3.1 Server & Endpoints', () => {
       }
     }
   });
+
+  it('exposes GET /api/jobs, POST /api/jobs/:id/cancel, POST /api/jobs/cancel-all, POST /api/sources/:id/poll, and GET /api/health/logs with decoupled Scout', async () => {
+    const executedQueries: Array<{ text: string; values: unknown[] }> = [];
+    const pool: DbPoolLike = {
+      async query(text: string, values: unknown[] = []) {
+        assertValidParameterizedSql(text, values);
+        executedQueries.push({ text, values });
+        if (text.includes('FROM sources') && text.includes('WHERE id = $1::int')) {
+          if (values[0] === 999) {
+            return { rows: [], rowCount: 0 } as any;
+          }
+          return {
+            rows: [
+              {
+                id: 5,
+                name: 'Community Calendar',
+                url: 'https://calendar.example.com/events',
+                source_type: 'scrape',
+                miniflux_feed_id: null,
+                status: 'active',
+                is_verified_hub: true,
+                auto_tags: ['community'],
+                timezone_hint: 'America/Los_Angeles',
+                region_hint: 'Seattle, WA',
+                default_lat: null,
+                default_lng: null,
+                last_markdown_hash: null,
+                consecutive_failures: 0,
+                empty_polls: 0,
+                poll_interval_mins: 180,
+              },
+            ],
+            rowCount: 1,
+          } as any;
+        }
+        if (text.includes('FROM pipeline_logs pl')) {
+          return {
+            rows: [
+              {
+                id: 101,
+                created_at: '2026-07-01T12:00:00.000Z',
+                stage: 'one_hop',
+                level: 'info',
+                source_id: 5,
+                source_name: 'Community Calendar',
+                source_url: 'https://calendar.example.com/events',
+                items_in: 1,
+                items_out: 1,
+                duration_ms: 1420,
+                message: 'Enriched 1-hop leaf https://calendar.example.com/events/42',
+              },
+            ],
+            rowCount: 1,
+          } as any;
+        }
+        return { rows: [], rowCount: 0 } as any;
+      },
+      async connect() {
+        throw new Error('not used');
+      },
+      async end() {},
+    };
+
+    const app = await buildApiApp({ config, pool });
+    const headers = { authorization: `Bearer ${config.apiKey}` };
+
+    // 1. Drill-down stage logs endpoint
+    const logsRes = await app.inject({
+      method: 'GET',
+      url: '/api/health/logs?stage=one_hop&limit=25',
+      headers,
+    });
+    expect(logsRes.statusCode).toBe(200);
+    const logsBody = logsRes.json();
+    expect(logsBody.stage).toBe('one_hop');
+    expect(logsBody.logs).toHaveLength(1);
+    expect(logsBody.logs[0].source_url).toBe('https://calendar.example.com/events');
+    expect(logsBody.logs[0].duration_ms).toBe(1420);
+
+    // 2. Per-source poll endpoint (404 on unknown ID, 202 with job_id on valid ID)
+    const missingPoll = await app.inject({
+      method: 'POST',
+      url: '/api/sources/999/poll',
+      headers,
+    });
+    expect(missingPoll.statusCode).toBe(404);
+
+    // Hold the queue with a manual blocking job so we can inspect & cancel queued jobs deterministically
+    let releaseBlocker!: () => void;
+    const blockerPromise = new Promise<void>((r) => {
+      releaseBlocker = r;
+    });
+    const blocker = app.pipeline.jobs.enqueueSafe(
+      {
+        type: 'rules',
+        label: 'Test active GPU job',
+        current_step: 'Running LLM check',
+        uses_gpu: true,
+      },
+      undefined,
+      async () => {
+        await blockerPromise;
+        return { result: undefined, summary: 'Done' };
+      }
+    );
+
+    const srcPoll = await app.inject({
+      method: 'POST',
+      url: '/api/sources/5/poll',
+      headers,
+    });
+    expect(srcPoll.statusCode).toBe(202);
+    const srcPollAck = srcPoll.json();
+    expect(srcPollAck.job_id).toBeTruthy();
+
+    // 3. Scout endpoint enqueues scout job ONLY (never triggers poll_all)
+    const scoutRes = await app.inject({
+      method: 'POST',
+      url: '/api/jobs/scout',
+      headers,
+    });
+    expect(scoutRes.statusCode).toBe(202);
+    const scoutAck = scoutRes.json();
+    expect(scoutAck.job_id).toBeTruthy();
+
+    // 4. GET /api/jobs lists active + queued jobs
+    const jobsRes = await app.inject({
+      method: 'GET',
+      url: '/api/jobs',
+      headers,
+    });
+    expect(jobsRes.statusCode).toBe(200);
+    const jobsSnap = jobsRes.json();
+    expect(jobsSnap.active).toHaveLength(1);
+    expect(jobsSnap.active[0].job_id).toBe(blocker.jobId);
+    expect(jobsSnap.queued).toHaveLength(2);
+    expect(jobsSnap.queued.some((q: any) => q.type === 'poll_all')).toBe(false);
+
+    // 5. POST /api/jobs/:id/cancel removes the queued per-source poll job
+    const cancelOne = await app.inject({
+      method: 'POST',
+      url: `/api/jobs/${srcPollAck.job_id}/cancel`,
+      headers,
+    });
+    expect(cancelOne.statusCode).toBe(200);
+    expect(cancelOne.json().status).toBe('cancelled');
+
+    // 6. POST /api/jobs/cancel-all aborts the active job and clears remaining queue
+    const cancelAll = await app.inject({
+      method: 'POST',
+      url: '/api/jobs/cancel-all',
+      headers,
+    });
+    expect(cancelAll.statusCode).toBe(200);
+    expect(cancelAll.json().cancelled_queued).toBe(1);
+    expect(cancelAll.json().aborted_running).toBe(1);
+
+    releaseBlocker();
+    await blocker.promise;
+    await app.close();
+  });
 });

@@ -216,6 +216,7 @@ export interface SsrfFetchOptions {
   maxRedirects?: number;
   headers?: Record<string, string>;
   underlyingLookup?: UnderlyingDnsLookup;
+  signal?: AbortSignal;
   /** Strictly for isolated localhost unit tests; never set in production. */
   allowTestLoopbackHost?: string;
 }
@@ -265,10 +266,19 @@ function assertSafeUrlPreConnect(targetUrl: string, allowTestLoopbackHost?: stri
  * (never global fetch / undici), validating pre-connect IP literals, DNS lookup
  * results (both single & options.all arrays), and every manual 30x redirect.
  */
+function makeAbortErr(): Error {
+  const err = new Error('SSRF-guarded request aborted');
+  err.name = 'AbortError';
+  return err;
+}
+
 export async function ssrfSafeFetch(
   initialUrl: string,
   options: SsrfFetchOptions = {}
 ): Promise<SsrfFetchResponse> {
+  if (options.signal?.aborted) {
+    throw makeAbortErr();
+  }
   const timeoutMs = options.timeoutMs ?? 10_000;
   const maxBytes = options.maxBytes ?? 8 * 1024 * 1024;
   const maxRedirects = options.maxRedirects ?? 3;
@@ -277,6 +287,9 @@ export async function ssrfSafeFetch(
   let currentUrl = initialUrl;
 
   for (let redirectCount = 0; redirectCount <= maxRedirects; redirectCount++) {
+    if (options.signal?.aborted) {
+      throw makeAbortErr();
+    }
     const parsed = assertSafeUrlPreConnect(currentUrl, options.allowTestLoopbackHost);
     const isHttps = parsed.protocol === 'https:';
     const agent = isHttps
@@ -289,11 +302,18 @@ export async function ssrfSafeFetch(
     >((resolve, reject) => {
       const reqMod = isHttps ? https : http;
       let settled = false;
+      const cleanupAbort = () => {
+        options.signal?.removeEventListener('abort', onAbort);
+      };
       const fail = (err: Error) => {
         if (settled) return;
         settled = true;
+        cleanupAbort();
         req.destroy();
         reject(err);
+      };
+      const onAbort = () => {
+        fail(makeAbortErr());
       };
 
       const req = reqMod.request(
@@ -303,7 +323,7 @@ export async function ssrfSafeFetch(
           agent,
           timeout: timeoutMs,
           headers: {
-            'User-Agent': 'paintel/0.1.2',
+            'User-Agent': 'paintel/0.1.3',
             Accept: '*/*',
             ...(options.headers ?? {}),
           },
@@ -325,6 +345,7 @@ export async function ssrfSafeFetch(
               return;
             }
             settled = true;
+            cleanupAbort();
             resolve({ redirectTo: resolvedNext });
             return;
           }
@@ -355,6 +376,7 @@ export async function ssrfSafeFetch(
           res.on('end', () => {
             if (settled) return;
             settled = true;
+            cleanupAbort();
             const rawCt = String(res.headers['content-type'] ?? '');
             const contentType = rawCt.split(';')[0].trim().toLowerCase();
             resolve({
@@ -371,6 +393,15 @@ export async function ssrfSafeFetch(
           res.on('error', (err) => fail(err));
         }
       );
+
+      if (options.signal) {
+        if (options.signal.aborted) {
+          req.destroy();
+          reject(makeAbortErr());
+          return;
+        }
+        options.signal.addEventListener('abort', onAbort, { once: true });
+      }
 
       req.on('timeout', () => {
         fail(new Error(`SSRF-guarded request timed out after ${timeoutMs}ms`));
@@ -409,6 +440,7 @@ export async function ssrfSafeFetchImage(
       ...(options.headers ?? {}),
     },
     underlyingLookup: options.underlyingLookup,
+    signal: options.signal,
     allowTestLoopbackHost: options.allowTestLoopbackHost,
   });
 

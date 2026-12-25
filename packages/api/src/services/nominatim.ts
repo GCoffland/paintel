@@ -1,6 +1,11 @@
 import pLimit from 'p-limit';
 import type { ApiConfig } from '../config.js';
 import type { DbPoolLike } from '../db/pool.js';
+import {
+  abortableSleep,
+  composeAbortSignal,
+  throwIfAborted,
+} from '../workers/job-manager.js';
 
 const ZIP_RE = /\b\d{5}(?:-\d{4})?\b/;
 const CITY_STATE_RE = /,\s*[A-Za-z .'-]{2,},\s*[A-Z]{2}\b/;
@@ -63,13 +68,17 @@ export class NominatimGeocoder {
     this.minDelayMs = minDelayMs;
   }
 
-  async geocode(params: {
-    locationAddress: string | null;
-    locationName: string | null;
-    regionHint?: string | null;
-    defaultLat?: number | null;
-    defaultLng?: number | null;
-  }): Promise<GeocodeResult> {
+  async geocode(
+    params: {
+      locationAddress: string | null;
+      locationName: string | null;
+      regionHint?: string | null;
+      defaultLat?: number | null;
+      defaultLng?: number | null;
+    },
+    signal?: AbortSignal
+  ): Promise<GeocodeResult> {
+    throwIfAborted(signal);
     const addrStr = typeof params.locationAddress === 'string' ? params.locationAddress.trim() : '';
     const nameStr = typeof params.locationName === 'string' ? params.locationName.trim() : '';
     const rawCandidate = addrStr || nameStr || '';
@@ -136,9 +145,10 @@ export class NominatimGeocoder {
 
     // 2. Rate-limited Nominatim HTTP lookup (1 req / 2s global mutex)
     const fetched = await this.mutex(async () => {
+      throwIfAborted(signal);
       const elapsed = Date.now() - this.lastRequestMs;
       if (elapsed < this.minDelayMs) {
-        await new Promise((r) => setTimeout(r, this.minDelayMs - elapsed));
+        await abortableSleep(this.minDelayMs - elapsed, signal);
       }
 
       const url = new URL(`${this.config.nominatimUrl}/search`);
@@ -159,7 +169,7 @@ export class NominatimGeocoder {
           'User-Agent': this.config.nominatimUserAgent,
           Accept: 'application/json',
         },
-        signal: AbortSignal.timeout(10_000),
+        signal: composeAbortSignal(10_000, signal),
       });
       this.lastRequestMs = Date.now();
 

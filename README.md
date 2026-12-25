@@ -24,6 +24,7 @@
 - **Bayesian Log-Odds & Canopy Taste Learning:** Hold-click or right-click reaction popovers (`Love +2.0`, `Like +1.0`, `Kinda into it +0.5`, `Just dismiss`, `Less like this -1.0`, `Veto vibe -4.0`) train up to 64 L2-normalized positive/negative Canopy prototypes per feed with age-decayed eviction and deterministic chronological replay on vote edits.
 - **Anti-Zombie & Ratchet Ingestion:** Single-join 3-state `seen_urls` gate, static-hub 35-day `RRULE` rolling lease renewal, 1-hop leaf enrichment, `sharp` 64-bit `dHash` HNSW meme deduplication, cross-source event merging (`±1h` + `250m`), and price-drop tracking (`attributes.previous_price`).
 - **DST-Safe Server-Side Calendar, CARTO Dark Map & URL-Driven SvelteKit UI:** Pre-write `UID` / `RECURRENCE-ID` `.ics` grouping with Windows-to-IANA `TZID` normalization and floating `Date.UTC` `rrule.js` expansion across DST transitions; SSR-preloaded SvelteKit URL routing (`/feeds/[slug]`, `/calendar`, `/map`, `/bookmarks`, `/tags`, `/sources`, `/health`) with CARTO Dark Matter hotspot map tiles and progressive-disclosure feed builder tooltips.
+- **Live Job Control & Instant HTTP Socket Cancellation:** Serialized `JobManager` queue tracks active, queued, and recent background jobs with live progress, target URLs, and `[GPU]` / `[CPU/Net]` badges; cancelling a job triggers `AbortController` down into in-flight Ollama, Firecrawl, SearXNG, Nominatim, and SSRF-guarded HTTP sockets so GPU generation stops immediately.
 - **Outbound SSRF Guard:** Direct `.ics`, `<head>` RSS discovery, and raster image fetches (`8 MB` cap, `10s` timeout) run over native `node:http` / `node:https` blocking private/reserved IPv4 & IPv6 transition prefixes (`::ffff:0:0/96`, `64:ff9b::/96`, `2002::/16`) before connect, inside DNS `options.all` lookup hooks, and across every `30x` redirect.
 
 ---
@@ -127,7 +128,7 @@ apt-get install -y paintel-web
 #### A. Install `paintel-api` (`:4000`)
 
 ```bash
-apt install ./dist-deb/paintel-api_0.1.2-1_amd64.deb
+apt install ./dist-deb/paintel-api_0.1.3-1_amd64.deb
 $EDITOR /etc/paintel/paintel-api.env
 systemctl start paintel-api
 systemctl status paintel-api
@@ -148,7 +149,7 @@ In Miniflux (`Settings -> Integrations -> Webhook`):
 #### B. Install `paintel-web` (`:3000`)
 
 ```bash
-apt install ./dist-deb/paintel-web_0.1.4-1_amd64.deb
+apt install ./dist-deb/paintel-web_0.1.5-1_amd64.deb
 $EDITOR /etc/paintel/paintel-web.env
 systemctl start paintel-web
 systemctl status paintel-web
@@ -192,7 +193,7 @@ Set `ORIGIN` to your public URL, `PAINTEL_API_URL` to your `paintel-api` base UR
 ## 6. OpenAPI 3.1 Endpoints (`paintel-api :4000`)
 
 - `GET /openapi.json` — Full OpenAPI 3.1.0 specification (used to generate client types for `paintel-web` and mobile clients)
-- `GET /api/health` — Service heartbeats, active Ollama `/api/ps` models, queue depths, 24h `pipeline_logs` stage funnel, recent errors
+- `GET /api/health` & `GET /api/health/logs` — Service heartbeats, active Ollama `/api/ps` models, queue depths, 24h `pipeline_logs` stage funnel, per-stage drill-down logs, and recent errors
 - `GET | POST /api/feeds` & `PUT | DELETE /api/feeds/:slug` — Standing-query feed CRUD (`seed_embedding` + `syncFeedRules`)
 - `GET /api/feeds/:slug/items` — Deterministic paginated Bayesian-ranked Feed Stream (`as_of_ts`, `refresh_seed`)
 - `GET /api/feeds/:slug/funnel` — 8-stage Filter Funnel survival inspector
@@ -202,6 +203,6 @@ Set `ORIGIN` to your public URL, `PAINTEL_API_URL` to your `paintel-api` base UR
 - `POST /api/feeds/:slug/items/:id/react` — Transactional Canopy prototype reaction / dismissal update
 - `GET | POST /api/bookmarks` & `PATCH | DELETE /api/bookmarks/:itemId` — Folder & note bookmarks
 - `GET | POST /api/tags` & `DELETE /api/tags/:slug` — Semantic tags with `match_items_for_tag` LLM backfill and `array_remove` cleanup
-- `GET | POST /api/sources` & `PATCH /api/sources/:id` — Scrape/RSS/iCal source registry with Miniflux sync & tombstone unsubscribe
-- `POST /api/jobs/poll` & `POST /api/jobs/scout` — On-demand source poller and autonomous SearXNG scout triggers
+- `GET | POST /api/sources`, `PATCH /api/sources/:id`, & `POST /api/sources/:id/poll` — Scrape/RSS/iCal source registry with per-source immediate poll, Miniflux sync, and tombstone unsubscribe
+- `GET /api/jobs`, `POST /api/jobs/:id/cancel`, `POST /api/jobs/cancel-all`, `POST /api/jobs/poll`, & `POST /api/jobs/scout` — Live Job Manager queue snapshot, instant `AbortController` job cancellation, and manual poller / decoupled Auto-Scout triggers
 - `POST /api/webhooks/miniflux` — Raw-body `X-Miniflux-Signature` HMAC webhook (`new_entries` & `save_entry`)

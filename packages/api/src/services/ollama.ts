@@ -6,6 +6,11 @@ import {
   type ItemAttributes,
 } from '@paintel/shared';
 import type { ApiConfig } from '../config.js';
+import {
+  composeAbortSignal,
+  isAbortError,
+  throwIfAborted,
+} from '../workers/job-manager.js';
 
 export interface OllamaPsModel {
   name: string;
@@ -224,10 +229,10 @@ export function kvArrayToAttributes(
 export class OllamaService {
   constructor(private readonly config: ApiConfig) {}
 
-  async getPs(): Promise<{ models: OllamaPsModel[]; activeNumCtx: number }> {
+  async getPs(signal?: AbortSignal): Promise<{ models: OllamaPsModel[]; activeNumCtx: number }> {
     const res = await fetch(`${this.config.ollamaUrl}/api/ps`, {
       method: 'GET',
-      signal: AbortSignal.timeout(5_000),
+      signal: composeAbortSignal(5_000, signal),
     });
     if (!res.ok) {
       throw new Error(`Ollama GET /api/ps failed with HTTP ${res.status}`);
@@ -254,12 +259,13 @@ export class OllamaService {
 
   private async chatStructured<T>(
     messages: Array<{ role: 'system' | 'user'; content: string; images?: string[] }>,
-    schema: Record<string, unknown>
+    schema: Record<string, unknown>,
+    signal?: AbortSignal
   ): Promise<T> {
     const res = await fetch(`${this.config.ollamaUrl}/api/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      signal: AbortSignal.timeout(180_000),
+      signal: composeAbortSignal(180_000, signal),
       body: JSON.stringify({
         model: this.config.ollamaChatModel,
         messages,
@@ -294,12 +300,16 @@ export class OllamaService {
     markdown: string;
     allowedTags: Array<{ slug: string; definition: string }>;
     isLeafScrape?: boolean;
+    signal?: AbortSignal;
+    onChunkProgress?: (chunkIndex: number, totalChunks: number) => void;
   }): Promise<ExtractionBatchResult> {
+    throwIfAborted(params.signal);
     let activeNumCtx = 32_768;
     try {
-      const ps = await this.getPs();
+      const ps = await this.getPs(params.signal);
       activeNumCtx = ps.activeNumCtx;
-    } catch {
+    } catch (err) {
+      if (isAbortError(err)) throw err;
       // fall back to 32768 if /api/ps is transiently unavailable
     }
 
@@ -316,7 +326,10 @@ export class OllamaService {
     const allItems: ExtractedRawItem[] = [];
     let pageType: 'hub' | 'leaf' | 'empty' = params.isLeafScrape ? 'leaf' : 'empty';
 
-    for (const chunk of chunks) {
+    for (let i = 0; i < chunks.length; i++) {
+      throwIfAborted(params.signal);
+      params.onChunkProgress?.(i + 1, chunks.length);
+      const chunk = chunks[i];
       const parsed = await this.chatStructured<ExtractionBatchResult>(
         [
           {
@@ -336,7 +349,8 @@ export class OllamaService {
             content: `Source: ${params.sourceName} (${params.sourceUrl})\n\nContent:\n${chunk}`,
           },
         ],
-        schema
+        schema,
+        params.signal
       );
 
       if (parsed.page_type === 'hub') pageType = 'hub';
@@ -355,6 +369,7 @@ export class OllamaService {
     titleHint: string;
     timezoneHint: string;
     allowedTags: Array<{ slug: string; definition: string }>;
+    signal?: AbortSignal;
   }): Promise<ExtractionBatchResult> {
     const schema = buildExtractionJsonSchema(params.allowedTags.map((t) => t.slug));
     return this.chatStructured<ExtractionBatchResult>(
@@ -371,13 +386,15 @@ export class OllamaService {
           images: [params.imageBase64],
         },
       ],
-      schema
+      schema,
+      params.signal
     );
   }
 
   async verifyCustomRule(params: {
     rulePrompt: string;
     itemText: string;
+    signal?: AbortSignal;
   }): Promise<{ verdict: 'pass' | 'fail' | 'unknown'; reason: string }> {
     return this.chatStructured<{ verdict: 'pass' | 'fail' | 'unknown'; reason: string }>(
       [
@@ -392,7 +409,8 @@ export class OllamaService {
           content: `Rule: ${params.rulePrompt}\n\nCandidate Item:\n${params.itemText}`,
         },
       ],
-      buildRuleVerdictJsonSchema()
+      buildRuleVerdictJsonSchema(),
+      params.signal
     );
   }
 
@@ -401,6 +419,7 @@ export class OllamaService {
     tagName: string;
     tagDefinition: string;
     candidates: Array<{ id: number; title: string; summary: string | null }>;
+    signal?: AbortSignal;
   }): Promise<number[]> {
     if (params.candidates.length === 0) return [];
     const res = await this.chatStructured<{ matched_ids: number[] }>(
@@ -419,7 +438,8 @@ export class OllamaService {
               .join('\n'),
         },
       ],
-      buildTagVerifyJsonSchema()
+      buildTagVerifyJsonSchema(),
+      params.signal
     );
     return Array.isArray(res.matched_ids) ? res.matched_ids : [];
   }
@@ -428,12 +448,15 @@ export class OllamaService {
    * Embeds one or more pre-formatted strings via the configured 1024-dim embedding model
    * and asserts L2_norm > 1e-6 on every returned vector.
    */
-  async embedBatch(formattedInputs: readonly string[]): Promise<number[][]> {
+  async embedBatch(
+    formattedInputs: readonly string[],
+    signal?: AbortSignal
+  ): Promise<number[][]> {
     if (formattedInputs.length === 0) return [];
     const res = await fetch(`${this.config.ollamaUrl}/api/embed`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      signal: AbortSignal.timeout(60_000),
+      signal: composeAbortSignal(60_000, signal),
       body: JSON.stringify({
         model: this.config.ollamaEmbedModel,
         input: formattedInputs,

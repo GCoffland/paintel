@@ -3,7 +3,7 @@
   "info": {
     "title": "paintel-api",
     "description": "Personal World-Model & Standing-Query Engine REST API",
-    "version": "0.1.2"
+    "version": "0.1.3"
   },
   "components": {
     "securitySchemes": {
@@ -326,6 +326,303 @@
                             "type": "string"
                           },
                           "source_id": {
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/health/logs": {
+      "get": {
+        "summary": "Recent pipeline_logs entries with optional stage filter and joined source URL",
+        "tags": [
+          "health"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "scout"
+                  ]
+                },
+                {
+                  "type": "string",
+                  "enum": [
+                    "scrape"
+                  ]
+                },
+                {
+                  "type": "string",
+                  "enum": [
+                    "miniflux"
+                  ]
+                },
+                {
+                  "type": "string",
+                  "enum": [
+                    "ical"
+                  ]
+                },
+                {
+                  "type": "string",
+                  "enum": [
+                    "one_hop"
+                  ]
+                },
+                {
+                  "type": "string",
+                  "enum": [
+                    "extract"
+                  ]
+                },
+                {
+                  "type": "string",
+                  "enum": [
+                    "geocode"
+                  ]
+                },
+                {
+                  "type": "string",
+                  "enum": [
+                    "image_hash"
+                  ]
+                },
+                {
+                  "type": "string",
+                  "enum": [
+                    "embed"
+                  ]
+                },
+                {
+                  "type": "string",
+                  "enum": [
+                    "rules"
+                  ]
+                },
+                {
+                  "type": "string",
+                  "enum": [
+                    "alerts"
+                  ]
+                },
+                {
+                  "type": "string",
+                  "enum": [
+                    "sync"
+                  ]
+                },
+                {
+                  "type": "string",
+                  "enum": [
+                    "gc"
+                  ]
+                }
+              ]
+            },
+            "in": "query",
+            "name": "stage",
+            "required": false
+          },
+          {
+            "schema": {
+              "minimum": 1,
+              "maximum": 100,
+              "default": 25,
+              "type": "integer"
+            },
+            "in": "query",
+            "name": "limit",
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "stage",
+                    "logs"
+                  ],
+                  "properties": {
+                    "stage": {
+                      "anyOf": [
+                        {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "enum": [
+                                "scout"
+                              ]
+                            },
+                            {
+                              "type": "string",
+                              "enum": [
+                                "scrape"
+                              ]
+                            },
+                            {
+                              "type": "string",
+                              "enum": [
+                                "miniflux"
+                              ]
+                            },
+                            {
+                              "type": "string",
+                              "enum": [
+                                "ical"
+                              ]
+                            },
+                            {
+                              "type": "string",
+                              "enum": [
+                                "one_hop"
+                              ]
+                            },
+                            {
+                              "type": "string",
+                              "enum": [
+                                "extract"
+                              ]
+                            },
+                            {
+                              "type": "string",
+                              "enum": [
+                                "geocode"
+                              ]
+                            },
+                            {
+                              "type": "string",
+                              "enum": [
+                                "image_hash"
+                              ]
+                            },
+                            {
+                              "type": "string",
+                              "enum": [
+                                "embed"
+                              ]
+                            },
+                            {
+                              "type": "string",
+                              "enum": [
+                                "rules"
+                              ]
+                            },
+                            {
+                              "type": "string",
+                              "enum": [
+                                "alerts"
+                              ]
+                            },
+                            {
+                              "type": "string",
+                              "enum": [
+                                "sync"
+                              ]
+                            },
+                            {
+                              "type": "string",
+                              "enum": [
+                                "gc"
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "logs": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "created_at",
+                          "stage",
+                          "level",
+                          "source_id",
+                          "source_name",
+                          "source_url",
+                          "items_in",
+                          "items_out",
+                          "duration_ms",
+                          "message"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "number"
+                          },
+                          "created_at": {
+                            "type": "string"
+                          },
+                          "stage": {
+                            "type": "string"
+                          },
+                          "level": {
+                            "type": "string"
+                          },
+                          "source_id": {
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "source_name": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "source_url": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "items_in": {
+                            "type": "number"
+                          },
+                          "items_out": {
+                            "type": "number"
+                          },
+                          "duration_ms": {
                             "anyOf": [
                               {
                                 "type": "number"
@@ -4576,6 +4873,653 @@
         }
       }
     },
+    "/api/jobs": {
+      "get": {
+        "summary": "List active, queued, and last 15 completed or cancelled background jobs",
+        "tags": [
+          "jobs"
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "active",
+                    "queued",
+                    "recent"
+                  ],
+                  "properties": {
+                    "active": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "job_id",
+                          "type",
+                          "label",
+                          "current_step",
+                          "target_url",
+                          "progress_current",
+                          "progress_total",
+                          "uses_gpu",
+                          "enqueued_at",
+                          "started_at",
+                          "status"
+                        ],
+                        "properties": {
+                          "job_id": {
+                            "type": "string"
+                          },
+                          "type": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "scout"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "poll_all"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "poll_source"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "miniflux"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "reconcile"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "rules"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "tag_backfill"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "gc"
+                                ]
+                              }
+                            ]
+                          },
+                          "label": {
+                            "type": "string"
+                          },
+                          "current_step": {
+                            "type": "string"
+                          },
+                          "target_url": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "progress_current": {
+                            "type": "number"
+                          },
+                          "progress_total": {
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "uses_gpu": {
+                            "type": "boolean"
+                          },
+                          "enqueued_at": {
+                            "type": "string"
+                          },
+                          "started_at": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "status": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "running"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "queued"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "cancelling"
+                                ]
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    "queued": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "job_id",
+                          "type",
+                          "label",
+                          "current_step",
+                          "target_url",
+                          "progress_current",
+                          "progress_total",
+                          "uses_gpu",
+                          "enqueued_at",
+                          "started_at",
+                          "status"
+                        ],
+                        "properties": {
+                          "job_id": {
+                            "type": "string"
+                          },
+                          "type": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "scout"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "poll_all"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "poll_source"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "miniflux"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "reconcile"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "rules"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "tag_backfill"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "gc"
+                                ]
+                              }
+                            ]
+                          },
+                          "label": {
+                            "type": "string"
+                          },
+                          "current_step": {
+                            "type": "string"
+                          },
+                          "target_url": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "progress_current": {
+                            "type": "number"
+                          },
+                          "progress_total": {
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "uses_gpu": {
+                            "type": "boolean"
+                          },
+                          "enqueued_at": {
+                            "type": "string"
+                          },
+                          "started_at": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "status": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "running"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "queued"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "cancelling"
+                                ]
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    "recent": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "job_id",
+                          "type",
+                          "label",
+                          "last_step",
+                          "target_url",
+                          "progress_current",
+                          "progress_total",
+                          "uses_gpu",
+                          "started_at",
+                          "finished_at",
+                          "duration_ms",
+                          "outcome",
+                          "summary"
+                        ],
+                        "properties": {
+                          "job_id": {
+                            "type": "string"
+                          },
+                          "type": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "scout"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "poll_all"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "poll_source"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "miniflux"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "reconcile"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "rules"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "tag_backfill"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "gc"
+                                ]
+                              }
+                            ]
+                          },
+                          "label": {
+                            "type": "string"
+                          },
+                          "last_step": {
+                            "type": "string"
+                          },
+                          "target_url": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "progress_current": {
+                            "type": "number"
+                          },
+                          "progress_total": {
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "uses_gpu": {
+                            "type": "boolean"
+                          },
+                          "started_at": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "finished_at": {
+                            "type": "string"
+                          },
+                          "duration_ms": {
+                            "type": "number"
+                          },
+                          "outcome": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "completed"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "cancelled"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "failed"
+                                ]
+                              }
+                            ]
+                          },
+                          "summary": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/{id}/cancel": {
+      "post": {
+        "summary": "Abort a specific running or queued background job immediately",
+        "tags": [
+          "jobs"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "job_id",
+                    "status",
+                    "message"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "job_id": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "cancelling"
+                          ]
+                        },
+                        {
+                          "type": "string",
+                          "enum": [
+                            "cancelled"
+                          ]
+                        },
+                        {
+                          "type": "string",
+                          "enum": [
+                            "not_found"
+                          ]
+                        }
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/cancel-all": {
+      "post": {
+        "summary": "Clear pending job queue and abort all running background jobs immediately",
+        "tags": [
+          "jobs"
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "cancelled_queued",
+                    "aborted_running",
+                    "message"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "cancelled_queued": {
+                      "type": "number"
+                    },
+                    "aborted_running": {
+                      "type": "number"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sources/{id}/poll": {
+      "post": {
+        "summary": "Enqueue an immediate poll for a single source without polling all sources",
+        "tags": [
+          "sources",
+          "jobs"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "accepted",
+                    "job",
+                    "message"
+                  ],
+                  "properties": {
+                    "accepted": {
+                      "type": "boolean"
+                    },
+                    "job": {
+                      "type": "string"
+                    },
+                    "job_id": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/jobs/poll": {
       "post": {
         "summary": "Trigger immediate source poll & Miniflux unread reconciliation",
@@ -4601,6 +5545,9 @@
                     "job": {
                       "type": "string"
                     },
+                    "job_id": {
+                      "type": "string"
+                    },
                     "message": {
                       "type": "string"
                     }
@@ -4614,7 +5561,7 @@
     },
     "/api/jobs/scout": {
       "post": {
-        "summary": "Trigger Autonomous Source Scout across active auto_scout feeds",
+        "summary": "Discover and register new websites via SearXNG (decoupled from immediate bulk scraping)",
         "tags": [
           "jobs"
         ],
@@ -4635,6 +5582,9 @@
                       "type": "boolean"
                     },
                     "job": {
+                      "type": "string"
+                    },
+                    "job_id": {
                       "type": "string"
                     },
                     "message": {
@@ -4694,6 +5644,9 @@
                       "type": "boolean"
                     },
                     "job": {
+                      "type": "string"
+                    },
+                    "job_id": {
                       "type": "string"
                     },
                     "message": {

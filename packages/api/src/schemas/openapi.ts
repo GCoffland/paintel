@@ -3,6 +3,10 @@ import {
   CustomRuleModeSchema,
   CustomRuleSchema,
   EntityTypeSchema,
+  JobOutcomeSchema,
+  JobStatusSchema,
+  JobTypeSchema,
+  PipelineStageSchema,
   ReactionInputSchema,
   ReactionTypeSchema,
   SourceStatusSchema,
@@ -373,5 +377,79 @@ export const PatchSourceBodySchema = Type.Object({
 export const JobAckSchema = Type.Object({
   accepted: Type.Boolean(),
   job: Type.String(),
+  job_id: Type.Optional(Type.String()),
   message: Type.String(),
+});
+
+export const JobSnapshotSchema = Type.Object({
+  job_id: Type.String(),
+  type: JobTypeSchema,
+  label: Type.String(),
+  current_step: Type.String(),
+  target_url: Type.Union([Type.String(), Type.Null()]),
+  progress_current: Type.Number(),
+  progress_total: Type.Union([Type.Number(), Type.Null()]),
+  uses_gpu: Type.Boolean(),
+  enqueued_at: Type.String(),
+  started_at: Type.Union([Type.String(), Type.Null()]),
+  status: JobStatusSchema,
+});
+
+export const CompletedJobSnapshotSchema = Type.Object({
+  job_id: Type.String(),
+  type: JobTypeSchema,
+  label: Type.String(),
+  last_step: Type.String(),
+  target_url: Type.Union([Type.String(), Type.Null()]),
+  progress_current: Type.Number(),
+  progress_total: Type.Union([Type.Number(), Type.Null()]),
+  uses_gpu: Type.Boolean(),
+  started_at: Type.Union([Type.String(), Type.Null()]),
+  finished_at: Type.String(),
+  duration_ms: Type.Number(),
+  outcome: JobOutcomeSchema,
+  summary: Type.String(),
+});
+
+export const JobsListResponseSchema = Type.Object({
+  active: Type.Array(JobSnapshotSchema),
+  queued: Type.Array(JobSnapshotSchema),
+  recent: Type.Array(CompletedJobSnapshotSchema),
+});
+
+export const CancelJobResponseSchema = Type.Object({
+  ok: Type.Boolean(),
+  job_id: Type.String(),
+  status: Type.Union([
+    Type.Literal('cancelling'),
+    Type.Literal('cancelled'),
+    Type.Literal('not_found'),
+  ]),
+  message: Type.String(),
+});
+
+export const CancelAllJobsResponseSchema = Type.Object({
+  ok: Type.Boolean(),
+  cancelled_queued: Type.Number(),
+  aborted_running: Type.Number(),
+  message: Type.String(),
+});
+
+export const PipelineStageLogItemSchema = Type.Object({
+  id: Type.Number(),
+  created_at: Type.String(),
+  stage: Type.String(),
+  level: Type.String(),
+  source_id: Type.Union([Type.Number(), Type.Null()]),
+  source_name: Type.Union([Type.String(), Type.Null()]),
+  source_url: Type.Union([Type.String(), Type.Null()]),
+  items_in: Type.Number(),
+  items_out: Type.Number(),
+  duration_ms: Type.Union([Type.Number(), Type.Null()]),
+  message: Type.String(),
+});
+
+export const HealthStageLogsResponseSchema = Type.Object({
+  stage: Type.Union([PipelineStageSchema, Type.Null()]),
+  logs: Type.Array(PipelineStageLogItemSchema),
 });
