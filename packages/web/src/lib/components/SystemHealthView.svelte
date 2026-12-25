@@ -34,6 +34,7 @@
   let actionToast = $state<string | null>(null);
   let stoppingIds = $state<Record<string, boolean>>({});
   let stoppingAll = $state(false);
+  let backfillingGeo = $state(false);
   let nowMs = $state(Date.now());
 
   let expandedStage = $state<string | null>(null);
@@ -100,6 +101,19 @@
     }
   }
 
+  async function handleGeocodeBackfill() {
+    backfillingGeo = true;
+    try {
+      const res = await client.triggerGeocodeBackfill();
+      actionToast = res.message;
+      await refreshAll(true);
+    } catch (err) {
+      liveErr = (err as Error).message;
+    } finally {
+      backfillingGeo = false;
+    }
+  }
+
   async function toggleStageLogs(stage: string) {
     if (expandedStage === stage) {
       expandedStage = null;
@@ -161,9 +175,14 @@
         </span>
       {/if}
     </div>
-    <button type="button" onclick={() => refreshAll(false)} disabled={loading}>
-      {loading ? 'Refreshing…' : '↻ Refresh Status'}
-    </button>
+    <div class="head-actions">
+      <button type="button" onclick={handleGeocodeBackfill} disabled={backfillingGeo}>
+        {backfillingGeo ? 'Enqueuing…' : '📍 Retry Missing Geocodes'}
+      </button>
+      <button type="button" onclick={() => refreshAll(false)} disabled={loading}>
+        {loading ? 'Refreshing…' : '↻ Refresh Status'}
+      </button>
+    </div>
   </div>
 
   {#if actionToast}
@@ -537,7 +556,8 @@
     align-items: center;
     gap: 0.75rem;
   }
-  .head-title-group {
+  .head-title-group,
+  .head-actions {
     display: flex;
     flex-wrap: wrap;
     align-items: center;

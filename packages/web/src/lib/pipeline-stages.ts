@@ -101,13 +101,13 @@ export const PIPELINE_STAGE_METADATA: Record<KnownPipelineStage, PipelineStageMe
   },
   geocode: {
     stage: 'geocode',
-    title: 'Address Geocoding (Nominatim)',
+    title: 'Address Geocoding (Photon / OSM)',
     usesGpu: false,
     badgeLabel: 'CPU/Net',
     description:
-      'Converts venue names and street addresses into latitude/longitude coordinates for radius filtering and the Hotspots Map (rate-limited to 1 req / 2s with a PostgreSQL geocache).',
+      'Converts venue names and street addresses into latitude/longitude coordinates for radius filtering and the Hotspots Map via the configured geocoder adapter (Photon or Nominatim) backed by a PostgreSQL geocache.',
     example:
-      'Example: Resolves "200 5th Ave N, Edmonds, WA" once and reuses the cached coordinates on future polls.',
+      'Example: Resolves "410 4th Ave N, Edmonds, WA 98020" once and reuses the cached coordinates on future polls.',
   },
   image_hash: {
     stage: 'image_hash',

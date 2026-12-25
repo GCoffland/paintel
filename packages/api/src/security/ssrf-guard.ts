@@ -323,7 +323,7 @@ export async function ssrfSafeFetch(
           agent,
           timeout: timeoutMs,
           headers: {
-            'User-Agent': 'paintel/0.1.3',
+            'User-Agent': 'paintel/0.1.4',
             Accept: '*/*',
             ...(options.headers ?? {}),
           },

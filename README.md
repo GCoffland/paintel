@@ -24,7 +24,8 @@
 - **Bayesian Log-Odds & Canopy Taste Learning:** Hold-click or right-click reaction popovers (`Love +2.0`, `Like +1.0`, `Kinda into it +0.5`, `Just dismiss`, `Less like this -1.0`, `Veto vibe -4.0`) train up to 64 L2-normalized positive/negative Canopy prototypes per feed with age-decayed eviction and deterministic chronological replay on vote edits.
 - **Anti-Zombie & Ratchet Ingestion:** Single-join 3-state `seen_urls` gate, static-hub 35-day `RRULE` rolling lease renewal, 1-hop leaf enrichment, `sharp` 64-bit `dHash` HNSW meme deduplication, cross-source event merging (`±1h` + `250m`), and price-drop tracking (`attributes.previous_price`).
 - **DST-Safe Server-Side Calendar, CARTO Dark Map & URL-Driven SvelteKit UI:** Pre-write `UID` / `RECURRENCE-ID` `.ics` grouping with Windows-to-IANA `TZID` normalization and floating `Date.UTC` `rrule.js` expansion across DST transitions; SSR-preloaded SvelteKit URL routing (`/feeds/[slug]`, `/calendar`, `/map`, `/bookmarks`, `/tags`, `/sources`, `/health`) with CARTO Dark Matter hotspot map tiles and progressive-disclosure feed builder tooltips.
-- **Live Job Control & Instant HTTP Socket Cancellation:** Serialized `JobManager` queue tracks active, queued, and recent background jobs with live progress, target URLs, and `[GPU]` / `[CPU/Net]` badges; cancelling a job triggers `AbortController` down into in-flight Ollama, Firecrawl, SearXNG, Nominatim, and SSRF-guarded HTTP sockets so GPU generation stops immediately.
+- **Live Job Control & Instant HTTP Socket Cancellation:** Serialized `JobManager` queue tracks active, queued, and recent background jobs with live progress, target URLs, and `[GPU]` / `[CPU/Net]` badges; cancelling a job triggers `AbortController` down into in-flight Ollama, Firecrawl, SearXNG, geocoder, and SSRF-guarded HTTP sockets so GPU generation stops immediately.
+- **Decoupled Geocoder Provider Adapters (`Photon` Default + `Nominatim`):** Pluggable `GeocoderProvider` interface wrapped by a PostgreSQL-cached `GeocoderService` (`GEOCODER_PROVIDER=photon | nominatim`, optional `GEOCODER_URL` & `GEOCODER_API_KEY`), with `(0, 0)` Null-Island rejection, startup feed-center self-healing, and missing-coordinate item backfills.
 - **Outbound SSRF Guard:** Direct `.ics`, `<head>` RSS discovery, and raster image fetches (`8 MB` cap, `10s` timeout) run over native `node:http` / `node:https` blocking private/reserved IPv4 & IPv6 transition prefixes (`::ffff:0:0/96`, `64:ff9b::/96`, `2002::/16`) before connect, inside DNS `options.all` lookup hooks, and across every `30x` redirect.
 
 ---
@@ -128,7 +129,7 @@ apt-get install -y paintel-web
 #### A. Install `paintel-api` (`:4000`)
 
 ```bash
-apt install ./dist-deb/paintel-api_0.1.3-1_amd64.deb
+apt install ./dist-deb/paintel-api_0.1.4-1_amd64.deb
 $EDITOR /etc/paintel/paintel-api.env
 systemctl start paintel-api
 systemctl status paintel-api
@@ -149,7 +150,7 @@ In Miniflux (`Settings -> Integrations -> Webhook`):
 #### B. Install `paintel-web` (`:3000`)
 
 ```bash
-apt install ./dist-deb/paintel-web_0.1.5-1_amd64.deb
+apt install ./dist-deb/paintel-web_0.1.6-1_amd64.deb
 $EDITOR /etc/paintel/paintel-web.env
 systemctl start paintel-web
 systemctl status paintel-web
@@ -176,7 +177,9 @@ Set `ORIGIN` to your public URL, `PAINTEL_API_URL` to your `paintel-api` base UR
 | `MINIFLUX_URL` | `http://127.0.0.1:8080` | Miniflux REST endpoint. |
 | `MINIFLUX_API_KEY` | *Required* | Miniflux `X-Auth-Token` for feed sync & hourly reconciliation. |
 | `MINIFLUX_WEBHOOK_SECRET` | *Required* | Shared HMAC-SHA256 secret for `X-Miniflux-Signature`. |
-| `NOMINATIM_URL` | `https://nominatim.openstreetmap.org` | Geocoder endpoint (rate-limited to `1 req / 2s` + `geocache`). |
+| `GEOCODER_PROVIDER` | `photon` | Geocoder adapter (`photon` `1 req/s` fuzzy OSM search, or `nominatim` `1 req/2s`). |
+| `GEOCODER_URL` | Provider default | Optional custom geocoder endpoint (`https://photon.komoot.io/api` or `https://nominatim.openstreetmap.org`). |
+| `GEOCODER_API_KEY` | `""` | Optional Bearer token hook for authenticated/self-hosted geocoder gateways. |
 | `NTFY_URL` / `NTFY_TOPIC` | `""` / `paintel` | Optional `ntfy` server URL and topic (`NTFY_TOKEN` optional). |
 
 ### `/etc/paintel/paintel-web.env`
@@ -204,5 +207,5 @@ Set `ORIGIN` to your public URL, `PAINTEL_API_URL` to your `paintel-api` base UR
 - `GET | POST /api/bookmarks` & `PATCH | DELETE /api/bookmarks/:itemId` — Folder & note bookmarks
 - `GET | POST /api/tags` & `DELETE /api/tags/:slug` — Semantic tags with `match_items_for_tag` LLM backfill and `array_remove` cleanup
 - `GET | POST /api/sources`, `PATCH /api/sources/:id`, & `POST /api/sources/:id/poll` — Scrape/RSS/iCal source registry with per-source immediate poll, Miniflux sync, and tombstone unsubscribe
-- `GET /api/jobs`, `POST /api/jobs/:id/cancel`, `POST /api/jobs/cancel-all`, `POST /api/jobs/poll`, & `POST /api/jobs/scout` — Live Job Manager queue snapshot, instant `AbortController` job cancellation, and manual poller / decoupled Auto-Scout triggers
+- `GET /api/jobs`, `POST /api/jobs/:id/cancel`, `POST /api/jobs/cancel-all`, `POST /api/jobs/poll`, `POST /api/jobs/scout`, & `POST /api/jobs/geocode-backfill` — Live Job Manager queue snapshot, instant `AbortController` job cancellation, manual poller, decoupled Auto-Scout, and missing-coordinate backfill triggers
 - `POST /api/webhooks/miniflux` — Raw-body `X-Miniflux-Signature` HMAC webhook (`new_entries` & `save_entry`)

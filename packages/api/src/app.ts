@@ -59,6 +59,7 @@ import {
   type FeedRowForQuery,
   type SqlPrototypeParam,
 } from './services/feed-sql.js';
+import { normalizeAddressKey, normalizeCoordinates } from './services/geocoder/index.js';
 import { generateIcsForEvent } from './workers/pipeline-helpers.js';
 import { PipelineEngine } from './workers/pipeline.js';
 import { WorkerScheduler } from './workers/scheduler.js';
@@ -195,6 +196,8 @@ async function loadFeedAndPrototypesBySlug(
     }
   }
 
+  const validCenter = normalizeCoordinates(r.center_lat, r.center_lng);
+
   return {
     feed: {
       id: Number(r.id),
@@ -208,9 +211,9 @@ async function loadFeedAndPrototypesBySlug(
       require_all_keywords: r.require_all_keywords ?? [],
       exclude_keywords: r.exclude_keywords ?? [],
       center_name: r.center_name ?? null,
-      center_wkt: r.center_wkt ?? null,
-      center_lat: r.center_lat !== null && r.center_lat !== undefined ? Number(r.center_lat) : null,
-      center_lng: r.center_lng !== null && r.center_lng !== undefined ? Number(r.center_lng) : null,
+      center_wkt: validCenter ? `POINT(${validCenter.lng} ${validCenter.lat})` : null,
+      center_lat: validCenter ? validCenter.lat : null,
+      center_lng: validCenter ? validCenter.lng : null,
       radius_miles: r.radius_miles !== null && r.radius_miles !== undefined ? Number(r.radius_miles) : null,
       include_remote: Boolean(r.include_remote),
       max_price: r.max_price !== null && r.max_price !== undefined ? Number(r.max_price) : null,
@@ -272,7 +275,7 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
       info: {
         title: 'paintel-api',
         description: 'Personal World-Model & Standing-Query Engine REST API',
-        version: '0.1.3',
+        version: '0.1.4',
       },
       components: {
         securitySchemes: {
@@ -411,7 +414,7 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
 
       return {
         status: pgOk && ollamaOk ? ('ok' as const) : ('degraded' as const),
-        version: '0.1.3',
+        version: '0.1.4',
         timestamp: new Date().toISOString(),
         services: {
           postgres: { ok: pgOk, latency_ms: pgLatency, detail: pgDetail },
@@ -505,37 +508,40 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
   // ---------------------------------------------------------------------------
   // 2. Standing-Query Feeds CRUD
   // ---------------------------------------------------------------------------
-  const mapFeedRow = (r: Record<string, any>) => ({
-    id: Number(r.id),
-    slug: String(r.slug),
-    name: String(r.name),
-    allowed_types: r.allowed_types ?? [...ENTITY_TYPES],
-    require_all_tags: r.require_all_tags ?? [],
-    require_any_tags: r.require_any_tags ?? [],
-    exclude_tags: r.exclude_tags ?? [],
-    require_any_keywords: r.require_any_keywords ?? [],
-    require_all_keywords: r.require_all_keywords ?? [],
-    exclude_keywords: r.exclude_keywords ?? [],
-    center_name: r.center_name ?? null,
-    center_lat: r.center_lat !== null && r.center_lat !== undefined ? Number(r.center_lat) : null,
-    center_lng: r.center_lng !== null && r.center_lng !== undefined ? Number(r.center_lng) : null,
-    radius_miles: r.radius_miles !== null && r.radius_miles !== undefined ? Number(r.radius_miles) : null,
-    include_remote: Boolean(r.include_remote),
-    max_price: r.max_price !== null && r.max_price !== undefined ? Number(r.max_price) : null,
-    allow_unpriced: Boolean(r.allow_unpriced),
-    only_free: Boolean(r.only_free),
-    max_age_days: r.max_age_days !== null && r.max_age_days !== undefined ? Number(r.max_age_days) : null,
-    seed_topics: r.seed_topics ?? [],
-    has_seed_embedding: Boolean(r.has_seed_embedding),
-    custom_rules: Array.isArray(r.custom_rules) ? r.custom_rules : [],
-    auto_scout: Boolean(r.auto_scout),
-    push_notify: Boolean(r.push_notify),
-    push_min_prob: Number(r.push_min_prob ?? 0.7),
-    is_active: Boolean(r.is_active),
-    positive_prototypes_count: Number(r.positive_prototypes_count ?? 0),
-    negative_prototypes_count: Number(r.negative_prototypes_count ?? 0),
-    created_at: new Date(r.created_at).toISOString(),
-  });
+  const mapFeedRow = (r: Record<string, any>) => {
+    const validCenter = normalizeCoordinates(r.center_lat, r.center_lng);
+    return {
+      id: Number(r.id),
+      slug: String(r.slug),
+      name: String(r.name),
+      allowed_types: r.allowed_types ?? [...ENTITY_TYPES],
+      require_all_tags: r.require_all_tags ?? [],
+      require_any_tags: r.require_any_tags ?? [],
+      exclude_tags: r.exclude_tags ?? [],
+      require_any_keywords: r.require_any_keywords ?? [],
+      require_all_keywords: r.require_all_keywords ?? [],
+      exclude_keywords: r.exclude_keywords ?? [],
+      center_name: r.center_name ?? null,
+      center_lat: validCenter ? validCenter.lat : null,
+      center_lng: validCenter ? validCenter.lng : null,
+      radius_miles: r.radius_miles !== null && r.radius_miles !== undefined ? Number(r.radius_miles) : null,
+      include_remote: Boolean(r.include_remote),
+      max_price: r.max_price !== null && r.max_price !== undefined ? Number(r.max_price) : null,
+      allow_unpriced: Boolean(r.allow_unpriced),
+      only_free: Boolean(r.only_free),
+      max_age_days: r.max_age_days !== null && r.max_age_days !== undefined ? Number(r.max_age_days) : null,
+      seed_topics: r.seed_topics ?? [],
+      has_seed_embedding: Boolean(r.has_seed_embedding),
+      custom_rules: Array.isArray(r.custom_rules) ? r.custom_rules : [],
+      auto_scout: Boolean(r.auto_scout),
+      push_notify: Boolean(r.push_notify),
+      push_min_prob: Number(r.push_min_prob ?? 0.7),
+      is_active: Boolean(r.is_active),
+      positive_prototypes_count: Number(r.positive_prototypes_count ?? 0),
+      negative_prototypes_count: Number(r.negative_prototypes_count ?? 0),
+      created_at: new Date(r.created_at).toISOString(),
+    };
+  };
 
   app.get(
     '/api/feeds',
@@ -590,22 +596,21 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
         }
       }
 
-      let centerLat = b.center_lat ?? null;
-      let centerLng = b.center_lng ?? null;
-      if (centerName && (centerLat === null || centerLng === null)) {
+      let resolvedCenter = normalizeCoordinates(b.center_lat, b.center_lng);
+      if (centerName && resolvedCenter === null) {
         try {
           const geo = await pipeline.geocoder.geocode({
             locationAddress: centerName,
             locationName: centerName,
           });
-          centerLat = geo.lat;
-          centerLng = geo.lng;
+          resolvedCenter = normalizeCoordinates(geo.lat, geo.lng);
         } catch (err) {
           req.log.warn({ err, centerName }, 'Geocoding center_name failed; saving feed without coordinates');
         }
       }
-      const centerWkt =
-        centerLat !== null && centerLng !== null ? `POINT(${centerLng} ${centerLat})` : null;
+      const centerWkt = resolvedCenter
+        ? `POINT(${resolvedCenter.lng} ${resolvedCenter.lat})`
+        : null;
       const effectiveRadius =
         b.radius_miles !== null && b.radius_miles !== undefined
           ? b.radius_miles
@@ -699,22 +704,62 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
         }
       }
 
-      let centerLat = b.center_lat ?? null;
-      let centerLng = b.center_lng ?? null;
-      if (centerName && (centerLat === null || centerLng === null)) {
+      const existingFeedRes = await pool.query<{
+        id: number;
+        center_name: string | null;
+        center_lat: number | null;
+        center_lng: number | null;
+      }>(
+        `SELECT
+           id,
+           center_name,
+           CASE WHEN center_coords IS NOT NULL THEN ST_Y(center_coords::geometry) ELSE NULL END AS center_lat,
+           CASE WHEN center_coords IS NOT NULL THEN ST_X(center_coords::geometry) ELSE NULL END AS center_lng
+         FROM feeds WHERE slug = $1::text`,
+        [slug]
+      );
+      if (existingFeedRes.rows.length === 0) {
+        return reply.code(404).send({ error: 'NotFound', message: `Feed "${slug}" not found` });
+      }
+      const existingFeed = existingFeedRes.rows[0];
+      const existingCoords = normalizeCoordinates(
+        existingFeed.center_lat,
+        existingFeed.center_lng
+      );
+      const explicitCoords = normalizeCoordinates(b.center_lat, b.center_lng);
+      const centerNameChanged =
+        normalizeAddressKey(centerName ?? '') !==
+        normalizeAddressKey(existingFeed.center_name ?? '');
+      const isEchoedExistingCoords = Boolean(
+        explicitCoords &&
+          existingCoords &&
+          Math.abs(explicitCoords.lat - existingCoords.lat) < 1e-6 &&
+          Math.abs(explicitCoords.lng - existingCoords.lng) < 1e-6
+      );
+
+      let resolvedCenter =
+        centerName === null
+          ? centerNameChanged && isEchoedExistingCoords
+            ? null
+            : explicitCoords
+          : centerNameChanged && isEchoedExistingCoords
+            ? null
+            : explicitCoords;
+
+      if (centerName && resolvedCenter === null) {
         try {
           const geo = await pipeline.geocoder.geocode({
             locationAddress: centerName,
             locationName: centerName,
           });
-          centerLat = geo.lat;
-          centerLng = geo.lng;
+          resolvedCenter = normalizeCoordinates(geo.lat, geo.lng);
         } catch (err) {
           req.log.warn({ err, centerName }, 'Geocoding center_name failed; updating feed without coordinates');
         }
       }
-      const centerWkt =
-        centerLat !== null && centerLng !== null ? `POINT(${centerLng} ${centerLat})` : null;
+      const centerWkt = resolvedCenter
+        ? `POINT(${resolvedCenter.lng} ${resolvedCenter.lat})`
+        : null;
       const effectiveRadius =
         b.radius_miles !== null && b.radius_miles !== undefined
           ? b.radius_miles
@@ -1767,13 +1812,10 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
         mfId = await pipeline.miniflux.createFeed(canonUrl).catch(() => null);
       }
 
-      const coordsWkt =
-        b.default_lat !== null &&
-        b.default_lat !== undefined &&
-        b.default_lng !== null &&
-        b.default_lng !== undefined
-          ? `POINT(${b.default_lng} ${b.default_lat})`
-          : null;
+      const validDefaultCoords = normalizeCoordinates(b.default_lat, b.default_lng);
+      const coordsWkt = validDefaultCoords
+        ? `POINT(${validDefaultCoords.lng} ${validDefaultCoords.lat})`
+        : null;
 
       const res = await pool.query(
         `INSERT INTO sources (
@@ -1994,6 +2036,26 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
         job: 'scout',
         job_id: handle.jobId,
         message: 'Enqueued Auto-Scout website discovery (discovered sources will be ingested at a controlled pace)',
+      });
+    }
+  );
+
+  app.post(
+    '/api/jobs/geocode-backfill',
+    {
+      schema: {
+        tags: ['jobs'],
+        summary: 'Self-heal feed center_coords and retry geocoding on active event/place/listing items missing location_coords',
+        response: { 202: JobAckSchema },
+      },
+    },
+    async (_req, reply) => {
+      const handle = pipeline.enqueueBackfillMissingItemGeocodes(50);
+      return reply.code(202).send({
+        accepted: true,
+        job: 'geocode_backfill',
+        job_id: handle.jobId,
+        message: `Enqueued geocode backfill via ${pipeline.geocoder.provider.name}`,
       });
     }
   );

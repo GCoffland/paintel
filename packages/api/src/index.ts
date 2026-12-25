@@ -21,6 +21,17 @@ async function main(): Promise<void> {
 
   const app = await buildApiApp({ config, pool });
 
+  void app.pipeline
+    .selfHealFeedCenterCoords()
+    .then((healed) => {
+      if (healed > 0) {
+        app.log.info({ healed }, 'Self-healed feed center_coords on startup');
+      }
+    })
+    .catch((err) => {
+      app.log.warn({ err }, 'Startup feed center_coords self-heal skipped');
+    });
+
   if (config.enableWorkers) {
     app.scheduler.start();
   }

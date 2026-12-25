@@ -223,5 +223,13 @@ export function createPaintelClient(fetchFn: typeof fetch = fetch) {
           method: 'POST',
         }
       ),
+    triggerGeocodeBackfill: () =>
+      requestJson<{ accepted: boolean; job_id?: string; message: string }>(
+        fetchFn,
+        '/api/jobs/geocode-backfill',
+        {
+          method: 'POST',
+        }
+      ),
   };
 }

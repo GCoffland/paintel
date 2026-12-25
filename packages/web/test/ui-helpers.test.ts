@@ -284,4 +284,35 @@ describe('paintel-web Card & Calendar Pure UI Helpers', () => {
     expect(percentToProbability(1)).toBe(0.05);
     expect(percentToProbability('')).toBe(0.7);
   });
+
+  it('rejects (0, 0) Null Island and empty coordinate strings as null in buildUpsertFeedPayload', () => {
+    const zeroPayload = buildUpsertFeedPayload({
+      name: 'Local Events',
+      centerName: 'Edmonds, Washington, USA',
+      centerLat: 0,
+      centerLng: 0,
+    });
+    expect(zeroPayload.center_name).toBe('Edmonds, Washington, USA');
+    expect(zeroPayload.center_lat).toBeNull();
+    expect(zeroPayload.center_lng).toBeNull();
+    expect(zeroPayload.radius_miles).toBe(20);
+
+    const strZeroPayload = buildUpsertFeedPayload({
+      name: 'Local Events',
+      centerName: 'Edmonds, Washington, USA',
+      centerLat: '0',
+      centerLng: '0',
+    });
+    expect(strZeroPayload.center_lat).toBeNull();
+    expect(strZeroPayload.center_lng).toBeNull();
+
+    const partialPayload = buildUpsertFeedPayload({
+      name: 'Local Events',
+      centerName: 'Edmonds, Washington, USA',
+      centerLat: 47.8107,
+      centerLng: '',
+    });
+    expect(partialPayload.center_lat).toBeNull();
+    expect(partialPayload.center_lng).toBeNull();
+  });
 });

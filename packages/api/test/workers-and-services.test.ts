@@ -10,9 +10,9 @@ import {
   chunkMarkdownForContext,
 } from '../src/services/ollama.js';
 import {
-  buildNominatimQueryAddress,
+  buildGeocodeQueryAddress,
   buildViewboxParam,
-} from '../src/services/nominatim.js';
+} from '../src/services/geocoder/index.js';
 import {
   classifySeenUrlState,
   compileNaturalScoutPhrases,
@@ -78,15 +78,15 @@ describe('Ollama llama.cpp GBNF-Safe JSON Schema & Markdown Chunking', () => {
   });
 });
 
-describe('Nominatim Address Query Guard & Viewbox Formatting', () => {
+describe('Geocoder Address Query Guard & Viewbox Formatting', () => {
   it('never appends region_hint when address already includes city/state or ZIP code', () => {
-    expect(buildNominatimQueryAddress('100 Congress Ave', 'Austin, TX')).toBe(
+    expect(buildGeocodeQueryAddress('100 Congress Ave', 'Austin, TX')).toBe(
       '100 Congress Ave, Austin, TX'
     );
-    expect(buildNominatimQueryAddress('100 Congress Ave, Austin, TX', 'Austin, TX')).toBe(
+    expect(buildGeocodeQueryAddress('100 Congress Ave, Austin, TX', 'Austin, TX')).toBe(
       '100 Congress Ave, Austin, TX'
     );
-    expect(buildNominatimQueryAddress('100 Congress Ave 78701', 'Austin, TX')).toBe(
+    expect(buildGeocodeQueryAddress('100 Congress Ave 78701', 'Austin, TX')).toBe(
       '100 Congress Ave 78701'
     );
     expect(buildViewboxParam(30.2672, -97.7431)).toBe('-98.2431,30.7672,-97.2431,29.7672');

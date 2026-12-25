@@ -37,7 +37,12 @@ import {
 } from '../services/feed-sql.js';
 import { parseIcsCalendarText } from '../services/ical-parser.js';
 import { computeImageDHash, isDedupEligibleDHash } from '../services/image-dhash.js';
-import { NominatimGeocoder } from '../services/nominatim.js';
+import {
+  createGeocoderService,
+  normalizeCoordinates,
+  type GeocoderProvider,
+  type GeocoderService,
+} from '../services/geocoder/index.js';
 import {
   OllamaService,
   kvArrayToAttributes,
@@ -87,19 +92,20 @@ export class PipelineEngine {
   public readonly miniflux: MinifluxClient;
   public readonly searxng: SearxngClient;
   public readonly ntfy: NtfyClient;
-  public readonly geocoder: NominatimGeocoder;
+  public readonly geocoder: GeocoderService;
   public readonly jobs: JobManager;
 
   constructor(
     public readonly pool: DbPoolLike,
-    public readonly config: ApiConfig
+    public readonly config: ApiConfig,
+    geocoderProvider?: GeocoderProvider
   ) {
     this.ollama = new OllamaService(config);
     this.firecrawl = new FirecrawlClient(config);
     this.miniflux = new MinifluxClient(config);
     this.searxng = new SearxngClient(config);
     this.ntfy = new NtfyClient(config);
-    this.geocoder = new NominatimGeocoder(pool, config);
+    this.geocoder = createGeocoderService(pool, config, geocoderProvider);
     this.jobs = new JobManager(1, 15);
   }
 
@@ -582,11 +588,11 @@ export class PipelineEngine {
         continue;
       }
 
-      // Nominatim Geocoding (1 req / 2s mutex + geocache)
+      // Decoupled GeocoderService lookup (PostgreSQL geocache + provider rate limiter)
       let coordsWkt: string | null = null;
       if (!merged.is_remote || merged.location_address || merged.location_name) {
         ctx?.update({
-          current_step: `Geocoding location for "${merged.title.slice(0, 64)}"`,
+          current_step: `Geocoding (${this.geocoder.provider.name}) location for "${merged.title.slice(0, 64)}"`,
           uses_gpu: false,
         });
         const geo = await this.geocoder.geocode(
@@ -1548,7 +1554,208 @@ export class PipelineEngine {
         message: `Self-healer embed pass failed: ${(err as Error).message}`,
       });
     }
-    return `Reconciled ${reconciledCount} RSS item(s), healed ${healedCount} embedding(s)`;
+
+    // 3. Self-heal any feeds stuck at POINT(0 0) / NULL coords + active items missing location_coords
+    let healedFeedsGeo = 0;
+    let backfilledItemsGeo = 0;
+    try {
+      ctx.throwIfAborted();
+      healedFeedsGeo = await this.selfHealFeedCenterCoords(ctx.signal);
+      backfilledItemsGeo = await this.backfillMissingItemGeocodesInternal(ctx, 25);
+    } catch (err) {
+      if (isAbortError(err)) throw err;
+      await logPipelineEvent(this.pool, {
+        stage: 'geocode',
+        level: 'warn',
+        duration_ms: Date.now() - startMs,
+        message: `Self-healer geocode backfill failed: ${(err as Error).message}`,
+      });
+    }
+
+    return `Reconciled ${reconciledCount} RSS item(s), healed ${healedCount} embedding(s), geocoded ${healedFeedsGeo} feed(s) & ${backfilledItemsGeo} item(s)`;
+  }
+
+  /**
+   * Self-heals any feeds row where center_name is non-empty and center_coords is POINT(0 0) or NULL.
+   * Run automatically on API startup and during hourly self-healing.
+   */
+  public async selfHealFeedCenterCoords(signal?: AbortSignal): Promise<number> {
+    const res = await this.pool.query<{
+      id: number;
+      slug: string;
+      center_name: string;
+      is_zero_coords: boolean;
+    }>(
+      `SELECT
+         id,
+         slug,
+         center_name,
+         (
+           center_coords IS NOT NULL
+           AND ABS(ST_X(center_coords::geometry)) < 1e-6
+           AND ABS(ST_Y(center_coords::geometry)) < 1e-6
+         ) AS is_zero_coords
+       FROM feeds
+       WHERE center_name IS NOT NULL
+         AND btrim(center_name) <> ''
+         AND (
+           center_coords IS NULL
+           OR (
+             ABS(ST_X(center_coords::geometry)) < 1e-6
+             AND ABS(ST_Y(center_coords::geometry)) < 1e-6
+           )
+         )`
+    );
+
+    let healed = 0;
+    for (const row of res.rows) {
+      const geo = await this.geocoder.geocode(
+        {
+          locationAddress: row.center_name,
+          locationName: row.center_name,
+        },
+        signal
+      );
+      const valid = normalizeCoordinates(geo.lat, geo.lng);
+      if (valid) {
+        const wkt = `POINT(${valid.lng} ${valid.lat})`;
+        await this.pool.query(
+          `UPDATE feeds
+           SET center_coords = ST_GeogFromText($2::text)::geography
+           WHERE id = $1::int`,
+          [row.id, wkt]
+        );
+        healed += 1;
+      } else if (row.is_zero_coords) {
+        // Clear poisoned Null Island coordinates so the feed stops filtering around (0, 0)
+        await this.pool.query(
+          `UPDATE feeds
+           SET center_coords = NULL
+           WHERE id = $1::int`,
+          [row.id]
+        );
+      }
+    }
+
+    if (healed > 0) {
+      await logPipelineEvent(this.pool, {
+        stage: 'geocode',
+        level: 'info',
+        items_in: res.rows.length,
+        items_out: healed,
+        message: `Self-healed center_coords for ${healed} feed(s) via ${this.geocoder.provider.name}`,
+      });
+    }
+    return healed;
+  }
+
+  private async backfillMissingItemGeocodesInternal(
+    ctx?: JobExecutionContext,
+    limit = 25
+  ): Promise<number> {
+    ctx?.throwIfAborted();
+    const startMs = Date.now();
+    const candidates = await this.pool.query<{
+      id: number;
+      entity_type: EntityType;
+      location_name: string | null;
+      location_address: string;
+      region_hint: string | null;
+      default_lat: number | null;
+      default_lng: number | null;
+    }>(
+      `SELECT
+         i.id,
+         i.entity_type,
+         i.location_name,
+         i.location_address,
+         s.region_hint,
+         CASE WHEN s.default_coords IS NOT NULL THEN ST_Y(s.default_coords::geometry) ELSE NULL END AS default_lat,
+         CASE WHEN s.default_coords IS NOT NULL THEN ST_X(s.default_coords::geometry) ELSE NULL END AS default_lng
+       FROM items i
+       LEFT JOIN sources s ON s.id = i.source_id
+       WHERE i.entity_type IN ('event', 'place', 'listing')
+         AND i.location_address IS NOT NULL
+         AND btrim(i.location_address) <> ''
+         AND i.location_coords IS NULL
+         AND (i.expires_at IS NULL OR i.expires_at > NOW())
+       ORDER BY i.id DESC
+       LIMIT $1::int`,
+      [limit]
+    );
+
+    let updated = 0;
+    for (let i = 0; i < candidates.rows.length; i++) {
+      ctx?.throwIfAborted();
+      const row = candidates.rows[i];
+      ctx?.update({
+        current_step: `Backfilling geocode (${i + 1}/${candidates.rows.length}) via ${this.geocoder.provider.name}: ${row.location_address.slice(0, 64)}`,
+        progress_current: i + 1,
+        progress_total: candidates.rows.length,
+        uses_gpu: false,
+      });
+
+      const geo = await this.geocoder.geocode(
+        {
+          locationAddress: row.location_address,
+          locationName: row.location_name,
+          regionHint: row.region_hint,
+          defaultLat: row.default_lat,
+          defaultLng: row.default_lng,
+        },
+        ctx?.signal
+      );
+      const valid = normalizeCoordinates(geo.lat, geo.lng);
+      if (valid && !geo.approxLocation) {
+        const wkt = `POINT(${valid.lng} ${valid.lat})`;
+        await this.pool.query(
+          `UPDATE items
+           SET location_coords = ST_GeogFromText($2::text)::geography
+           WHERE id = $1::bigint`,
+          [row.id, wkt]
+        );
+        updated += 1;
+      }
+    }
+
+    if (updated > 0) {
+      await logPipelineEvent(this.pool, {
+        stage: 'geocode',
+        level: 'info',
+        items_in: candidates.rows.length,
+        items_out: updated,
+        duration_ms: Date.now() - startMs,
+        message: `Backfilled coordinates for ${updated}/${candidates.rows.length} item(s) via ${this.geocoder.provider.name}`,
+      });
+    }
+    return updated;
+  }
+
+  public enqueueBackfillMissingItemGeocodes(limit = 50): {
+    jobId: string;
+    promise: Promise<number>;
+  } {
+    return this.jobs.enqueueSafe(
+      {
+        type: 'reconcile',
+        label: `Backfilling missing item coordinates (${this.geocoder.provider.name})`,
+        current_step: 'Querying active events, places & listings without coordinates…',
+        uses_gpu: false,
+      },
+      0,
+      async (ctx) => {
+        const healedFeeds = await this.selfHealFeedCenterCoords(ctx.signal);
+        const updated = await this.backfillMissingItemGeocodesInternal(ctx, limit);
+        return {
+          result: updated,
+          summary: `Geocoded ${updated} item(s) and ${healedFeeds} feed center(s)`,
+        };
+      }
+    );
+  }
+
+  public async backfillMissingItemGeocodes(limit = 25): Promise<number> {
+    return this.enqueueBackfillMissingItemGeocodes(limit).promise;
   }
 
   async reconcileMinifluxAndSelfHeal(): Promise<void> {
@@ -1576,7 +1783,8 @@ export class PipelineEngine {
       `SELECT
          id, slug, name, allowed_types, require_all_tags, require_any_tags, exclude_tags,
          require_any_keywords, require_all_keywords, exclude_keywords,
-         CASE WHEN center_coords IS NOT NULL THEN ST_AsText(center_coords::geometry) ELSE NULL END AS center_wkt,
+         CASE WHEN center_coords IS NOT NULL THEN ST_Y(center_coords::geometry) ELSE NULL END AS center_lat,
+         CASE WHEN center_coords IS NOT NULL THEN ST_X(center_coords::geometry) ELSE NULL END AS center_lng,
          radius_miles, include_remote, max_price, allow_unpriced, only_free, max_age_days,
          seed_embedding::text AS seed_embedding_literal,
          custom_rules, push_notify, push_min_prob, is_active
@@ -1586,6 +1794,7 @@ export class PipelineEngine {
     );
     if (res.rows.length === 0) return null;
     const r = res.rows[0];
+    const validCenter = normalizeCoordinates(r.center_lat, r.center_lng);
     const feed: FeedRowForQuery = {
       id: r.id,
       slug: r.slug,
@@ -1597,7 +1806,7 @@ export class PipelineEngine {
       require_any_keywords: r.require_any_keywords ?? [],
       require_all_keywords: r.require_all_keywords ?? [],
       exclude_keywords: r.exclude_keywords ?? [],
-      center_wkt: r.center_wkt,
+      center_wkt: validCenter ? `POINT(${validCenter.lng} ${validCenter.lat})` : null,
       radius_miles: r.radius_miles !== null ? Number(r.radius_miles) : null,
       include_remote: Boolean(r.include_remote),
       max_price: r.max_price !== null ? Number(r.max_price) : null,

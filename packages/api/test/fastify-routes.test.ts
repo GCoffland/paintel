@@ -1,5 +1,6 @@
 import { createHmac } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import { describe, it, expect } from 'vitest';
 import { buildApiApp } from '../src/app.js';
@@ -530,7 +531,7 @@ describe('paintel-api Fastify OpenAPI 3.1 Server & Endpoints', () => {
     const sqlSourceFiles = [
       '../src/app.ts',
       '../src/workers/pipeline.ts',
-      '../src/services/nominatim.ts',
+      '../src/services/geocoder/geocoder-service.ts',
       '../src/db/pool.ts',
     ];
     for (const relPath of sqlSourceFiles) {
@@ -707,5 +708,189 @@ describe('paintel-api Fastify OpenAPI 3.1 Server & Endpoints', () => {
     releaseBlocker();
     await blocker.promise;
     await app.close();
+  });
+
+  it('rejects (0, 0) Null Island coordinates on POST/PUT /api/feeds and re-geocodes center_name when set or changed', async () => {
+    const geoServer = createServer((req, res) => {
+      const u = new URL(req.url ?? '/', 'http://127.0.0.1');
+      const q = u.searchParams.get('q') ?? '';
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      if (q.toLowerCase().includes('edmonds')) {
+        res.end(
+          JSON.stringify({
+            type: 'FeatureCollection',
+            features: [
+              {
+                type: 'Feature',
+                geometry: { type: 'Point', coordinates: [-122.3774, 47.8107] },
+                properties: { city: 'Edmonds', state: 'Washington', country: 'United States' },
+              },
+            ],
+          })
+        );
+        return;
+      }
+      res.end(JSON.stringify({ type: 'FeatureCollection', features: [] }));
+    });
+    await new Promise<void>((r) => geoServer.listen(0, '127.0.0.1', r));
+    const geoPort = (geoServer.address() as { port: number }).port;
+
+    let savedCenterWkt: string | null = null;
+    let existingFeedCenterName = 'Seattle, WA';
+    let existingFeedLat: number | null = 47.6062;
+    let existingFeedLng: number | null = -122.3321;
+
+    const pool: DbPoolLike = {
+      async query(text: string, values: unknown[] = []) {
+        assertValidParameterizedSql(text, values);
+        if (text.includes('INSERT INTO feeds')) {
+          savedCenterWkt = (values[10] as string | null) ?? null;
+          return {
+            rows: [
+              {
+                id: 12,
+                slug: values[0],
+                name: values[1],
+                allowed_types: values[2],
+                require_all_tags: values[3],
+                require_any_tags: values[4],
+                exclude_tags: values[5],
+                require_any_keywords: values[6],
+                require_all_keywords: values[7],
+                exclude_keywords: values[8],
+                center_name: values[9],
+                center_lat: 47.8107,
+                center_lng: -122.3774,
+                radius_miles: values[11],
+                include_remote: values[12],
+                max_price: values[13],
+                allow_unpriced: values[14],
+                only_free: values[15],
+                max_age_days: values[16],
+                seed_topics: values[17],
+                has_seed_embedding: false,
+                custom_rules: [],
+                auto_scout: values[20],
+                push_notify: values[21],
+                push_min_prob: values[22],
+                is_active: values[23],
+                created_at: '2026-07-01T00:00:00.000Z',
+              },
+            ],
+            rowCount: 1,
+          } as any;
+        }
+        if (text.includes('SELECT') && text.includes('FROM feeds WHERE slug = $1::text')) {
+          return {
+            rows: [
+              {
+                id: 12,
+                center_name: existingFeedCenterName,
+                center_lat: existingFeedLat,
+                center_lng: existingFeedLng,
+              },
+            ],
+            rowCount: 1,
+          } as any;
+        }
+        if (text.includes('UPDATE feeds SET')) {
+          savedCenterWkt = (values[10] as string | null) ?? null;
+          return {
+            rows: [
+              {
+                id: 12,
+                slug: values[0],
+                name: values[1],
+                allowed_types: values[2] ?? ['event'],
+                require_all_tags: values[3] ?? [],
+                require_any_tags: values[4] ?? [],
+                exclude_tags: values[5] ?? ['nsfw'],
+                require_any_keywords: values[6] ?? [],
+                require_all_keywords: values[7] ?? [],
+                exclude_keywords: values[8] ?? [],
+                center_name: values[9],
+                center_lat: 47.8107,
+                center_lng: -122.3774,
+                radius_miles: values[11],
+                include_remote: true,
+                max_price: null,
+                allow_unpriced: true,
+                only_free: false,
+                max_age_days: 21,
+                seed_topics: [],
+                has_seed_embedding: false,
+                custom_rules: [],
+                auto_scout: true,
+                push_notify: false,
+                push_min_prob: 0.7,
+                is_active: true,
+                created_at: '2026-07-01T00:00:00.000Z',
+              },
+            ],
+            rowCount: 1,
+          } as any;
+        }
+        return { rows: [], rowCount: 0 } as any;
+      },
+      async connect() {
+        throw new Error('not used');
+      },
+      async end() {},
+    };
+
+    const localCfg = loadApiConfig({
+      PAINTEL_API_KEY: config.apiKey,
+      MINIFLUX_WEBHOOK_SECRET: config.minifluxWebhookSecret,
+      GEOCODER_PROVIDER: 'photon',
+      GEOCODER_URL: `http://127.0.0.1:${geoPort}/api/`,
+    });
+
+    const app = await buildApiApp({ config: localCfg, pool });
+    const headers = { authorization: `Bearer ${localCfg.apiKey}` };
+
+    try {
+      // 1. POST /api/feeds with center_lat: 0, center_lng: 0 (e.g. AJV Number('') === 0 coercion)
+      const createRes = await app.inject({
+        method: 'POST',
+        url: '/api/feeds',
+        headers,
+        payload: {
+          name: 'Local Events',
+          center_name: 'Edmonds, Washington, USA',
+          center_lat: 0,
+          center_lng: 0,
+        },
+      });
+      expect(createRes.statusCode).toBe(201);
+      expect(savedCenterWkt).toBe('POINT(-122.3774 47.8107)');
+
+      // 2. PUT /api/feeds/:slug changing center_name from Seattle -> Edmonds while client echoes old Seattle coords
+      savedCenterWkt = null;
+      const updateRes = await app.inject({
+        method: 'PUT',
+        url: '/api/feeds/local-events',
+        headers,
+        payload: {
+          name: 'Local Events',
+          center_name: 'Edmonds, Washington, USA',
+          center_lat: existingFeedLat,
+          center_lng: existingFeedLng,
+        },
+      });
+      expect(updateRes.statusCode).toBe(200);
+      expect(savedCenterWkt).toBe('POINT(-122.3774 47.8107)');
+
+      // 3. POST /api/jobs/geocode-backfill enqueues an on-demand geocode backfill job
+      const backfillRes = await app.inject({
+        method: 'POST',
+        url: '/api/jobs/geocode-backfill',
+        headers,
+      });
+      expect(backfillRes.statusCode).toBe(202);
+      expect(backfillRes.json().job_id).toBeTruthy();
+    } finally {
+      await app.close();
+      await new Promise<void>((r) => geoServer.close(() => r()));
+    }
   });
 });

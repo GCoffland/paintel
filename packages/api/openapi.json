@@ -3,7 +3,7 @@
   "info": {
     "title": "paintel-api",
     "description": "Personal World-Model & Standing-Query Engine REST API",
-    "version": "0.1.3"
+    "version": "0.1.4"
   },
   "components": {
     "securitySchemes": {
@@ -5562,6 +5562,45 @@
     "/api/jobs/scout": {
       "post": {
         "summary": "Discover and register new websites via SearXNG (decoupled from immediate bulk scraping)",
+        "tags": [
+          "jobs"
+        ],
+        "responses": {
+          "202": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "accepted",
+                    "job",
+                    "message"
+                  ],
+                  "properties": {
+                    "accepted": {
+                      "type": "boolean"
+                    },
+                    "job": {
+                      "type": "string"
+                    },
+                    "job_id": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/geocode-backfill": {
+      "post": {
+        "summary": "Self-heal feed center_coords and retry geocoding on active event/place/listing items missing location_coords",
         "tags": [
           "jobs"
         ],

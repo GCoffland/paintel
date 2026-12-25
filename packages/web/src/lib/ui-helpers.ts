@@ -219,11 +219,30 @@ export function countActiveAdvancedFilters(input: AdvancedFiltersCheckInput): {
   };
 }
 
+export function normalizeCoordinatePair(
+  lat: unknown,
+  lng: unknown
+): { lat: number | null; lng: number | null } {
+  const parsedLat = parseOptionalNumber(lat);
+  const parsedLng = parseOptionalNumber(lng);
+  if (parsedLat === null || parsedLng === null) {
+    return { lat: null, lng: null };
+  }
+  if (parsedLat < -90 || parsedLat > 90 || parsedLng < -180 || parsedLng > 180) {
+    return { lat: null, lng: null };
+  }
+  if (Math.abs(parsedLat) < 1e-6 && Math.abs(parsedLng) < 1e-6) {
+    return { lat: null, lng: null };
+  }
+  return { lat: parsedLat, lng: parsedLng };
+}
+
 export function buildUpsertFeedPayload(input: FeedBuilderFormInput): UpsertFeedBody {
   const trimmedSlug = safeTrim(input.slug);
   const centerName = safeTrim(input.centerName) || null;
-  const centerLat = parseOptionalNumber(input.centerLat);
-  const centerLng = parseOptionalNumber(input.centerLng);
+  const coords = normalizeCoordinatePair(input.centerLat, input.centerLng);
+  const centerLat = coords.lat;
+  const centerLng = coords.lng;
   const parsedRadius = parseOptionalNumber(input.radiusMiles);
   const hasGeoCenter = centerName !== null || (centerLat !== null && centerLng !== null);
   const effectiveRadius =

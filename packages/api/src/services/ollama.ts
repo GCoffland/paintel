@@ -113,8 +113,18 @@ export function buildExtractionJsonSchema(
             is_all_day: { type: 'boolean' },
             rrule: { type: ['string', 'null'], maxLength: 256 },
             rrule_until: { type: ['string', 'null'], maxLength: 64 },
-            location_name: { type: ['string', 'null'], maxLength: 240 },
-            location_address: { type: ['string', 'null'], maxLength: 360 },
+            location_name: {
+              type: ['string', 'null'],
+              maxLength: 240,
+              description:
+                'Venue, business, park, or building name only (e.g. "Edmonds Center for the Arts").',
+            },
+            location_address: {
+              type: ['string', 'null'],
+              maxLength: 360,
+              description:
+                'Clean geocodable street address only: street number, street name, city, state/province, and postal code (e.g. "410 4th Ave N, Edmonds, WA 98020"). Omit venue names and omit interior room, floor, suite, or unit notes like "Suite 102" or "Upstairs".',
+            },
             is_remote: { type: 'boolean' },
             price: { type: ['number', 'null'] },
             is_free: { type: 'boolean' },
@@ -339,6 +349,7 @@ export class OllamaService {
               `Default timezone: ${params.timezoneHint}. Region hint: ${params.regionHint ?? 'N/A'}.`,
               'For media (memes/pure images), summary MUST be null and put a brief description in attributes key "vibe".',
               'For non-event entities, starts_at, ends_at, rrule, and rrule_until MUST be null.',
+              'For location_address, output ONLY clean street number + street + city + state + postal code (omit interior room, floor, suite, or unit notes like "Suite 102" or "Upstairs"; put venue names in location_name).',
               'Set is_stub=true when a card links to a dedicated detail page with missing details (times, prices, full text).',
               `Guided attribute keys by entity_type: ${guidedSummary}.`,
               tagDefs ? `Allowed tags:\n${tagDefs}` : 'No tags are defined; return tags: [].',
@@ -378,7 +389,8 @@ export class OllamaService {
           role: 'system',
           content:
             `Extract event flyer details or meme vibe from this image. Timezone: ${params.timezoneHint}. ` +
-            'If it is a meme/pure image (entity_type="media"), set summary=null and put a short description in attributes key "vibe".',
+            'If it is a meme/pure image (entity_type="media"), set summary=null and put a short description in attributes key "vibe". ' +
+            'For location_address, output ONLY clean street number + street + city + state + postal code (omit interior room, floor, suite, or unit notes like "Suite 102" or "Upstairs").',
         },
         {
           role: 'user',

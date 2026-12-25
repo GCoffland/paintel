@@ -1,3 +1,5 @@
+export type BuiltinGeocoderProviderName = 'photon' | 'nominatim';
+
 export interface ApiConfig {
   port: number;
   host: string;
@@ -13,6 +15,10 @@ export interface ApiConfig {
   minifluxUrl: string;
   minifluxApiKey: string;
   minifluxWebhookSecret: string;
+  geocoderProvider: BuiltinGeocoderProviderName;
+  geocoderUrl: string;
+  geocoderApiKey: string;
+  geocoderUserAgent: string;
   nominatimUrl: string;
   nominatimUserAgent: string;
   ntfyUrl: string;
@@ -22,6 +28,19 @@ export interface ApiConfig {
 }
 
 export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
+  const rawProvider = (env.GEOCODER_PROVIDER || 'photon').trim().toLowerCase();
+  const geocoderProvider: BuiltinGeocoderProviderName =
+    rawProvider === 'nominatim' ? 'nominatim' : 'photon';
+
+  const defaultProviderUrl =
+    geocoderProvider === 'nominatim'
+      ? env.NOMINATIM_URL || 'https://nominatim.openstreetmap.org'
+      : 'https://photon.komoot.io/api';
+
+  const geocoderUrl = (env.GEOCODER_URL || defaultProviderUrl).replace(/\/+$/, '');
+  const geocoderUserAgent =
+    env.GEOCODER_USER_AGENT || env.NOMINATIM_USER_AGENT || 'paintel/0.1.4';
+
   return {
     port: Number(env.PORT || 4000),
     host: env.HOST || '0.0.0.0',
@@ -39,11 +58,14 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     minifluxUrl: (env.MINIFLUX_URL || 'http://127.0.0.1:8080').replace(/\/+$/, ''),
     minifluxApiKey: env.MINIFLUX_API_KEY || '',
     minifluxWebhookSecret: env.MINIFLUX_WEBHOOK_SECRET || '',
+    geocoderProvider,
+    geocoderUrl,
+    geocoderApiKey: env.GEOCODER_API_KEY || '',
+    geocoderUserAgent,
     nominatimUrl: (
       env.NOMINATIM_URL || 'https://nominatim.openstreetmap.org'
     ).replace(/\/+$/, ''),
-    nominatimUserAgent:
-      env.NOMINATIM_USER_AGENT || 'paintel/0.1.3',
+    nominatimUserAgent: geocoderUserAgent,
     ntfyUrl: (env.NTFY_URL || '').replace(/\/+$/, ''),
     ntfyTopic: env.NTFY_TOPIC || 'paintel',
     ntfyToken: env.NTFY_TOKEN || '',

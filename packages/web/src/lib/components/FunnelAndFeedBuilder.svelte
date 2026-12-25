@@ -195,6 +195,11 @@
     saving = true;
     statusMsg = null;
     try {
+      const centerChanged =
+        isCreateMode ||
+        !feed ||
+        safeTrim(centerName).toLowerCase() !== safeTrim(feed.center_name).toLowerCase();
+
       const payload = buildUpsertFeedPayload({
         name,
         slug: isCreateMode ? slug : undefined,
@@ -207,8 +212,8 @@
         requireAllKwText,
         excludeKwText,
         centerName,
-        centerLat,
-        centerLng,
+        centerLat: centerChanged ? null : centerLat,
+        centerLng: centerChanged ? null : centerLng,
         radiusMiles,
         includeRemote,
         onlyFree,
