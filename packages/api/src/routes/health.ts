@@ -89,7 +89,7 @@ export function registerHealthRoutes(ctx: RouteContext): void {
 
       return {
         status: pgOk && ollamaOk ? ('ok' as const) : ('degraded' as const),
-        version: '0.1.5',
+        version: '0.1.6',
         timestamp: new Date().toISOString(),
         ollama_pause: pipeline.ollamaPause.getState(),
         services: {

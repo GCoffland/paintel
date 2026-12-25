@@ -1,5 +1,7 @@
 import { randomBytes } from 'node:crypto';
-import type { JobOutcome, JobStatus, JobType } from '@paintel/shared';
+import type { JobLane, JobOutcome, JobStatus, JobType } from '@paintel/shared';
+import type { JobsRepository, PersistedJobRow } from '../db/repositories/jobs-repo.js';
+import type { OllamaPauseController } from '../services/ollama-pause.js';
 
 export function createAbortError(message = 'Job cancelled by user'): Error {
   const err = new Error(message);
@@ -54,6 +56,7 @@ export function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> 
 export interface JobSnapshot {
   job_id: string;
   type: JobType;
+  lane: JobLane;
   label: string;
   current_step: string;
   target_url: string | null;
@@ -68,6 +71,7 @@ export interface JobSnapshot {
 export interface CompletedJobSnapshot {
   job_id: string;
   type: JobType;
+  lane: JobLane;
   label: string;
   last_step: string;
   target_url: string | null;
@@ -105,9 +109,13 @@ export interface JobExecutionContext {
 
 export interface JobEnqueueSpec {
   type: JobType;
+  lane?: JobLane;
   label: string;
   current_step?: string;
   target_url?: string | null;
+  source_id?: number | null;
+  feed_id?: number | null;
+  payload?: Record<string, unknown>;
   progress_current?: number;
   progress_total?: number | null;
   uses_gpu: boolean;
@@ -118,12 +126,31 @@ export interface JobRunOutcome<T> {
   summary?: string;
 }
 
+export type DurableJobHandler = (
+  row: PersistedJobRow,
+  ctx: JobExecutionContext
+) => Promise<{ summary?: string }>;
+
+export interface JobManagerOptions {
+  ioConcurrency?: number;
+  gpuConcurrency?: number;
+  maxRecent?: number;
+  ollamaPause?: OllamaPauseController;
+  jobsRepo?: JobsRepository;
+}
+
 interface InternalJobEntry<T = any> {
   job_id: string;
+  db_id: number | null;
+  db_insert_promise: Promise<number | null> | null;
   type: JobType;
+  lane: JobLane;
   label: string;
   current_step: string;
   target_url: string | null;
+  source_id: number | null;
+  feed_id: number | null;
+  payload: Record<string, unknown>;
   progress_current: number;
   progress_total: number | null;
   uses_gpu: boolean;
@@ -139,14 +166,71 @@ interface InternalJobEntry<T = any> {
 
 export class JobManager {
   private seq = 0;
+  private readonly twoLaneMode: boolean;
+  private readonly singleMaxConcurrent: number;
+  private readonly ioConcurrency: number;
+  private readonly gpuConcurrency: number;
+  private readonly maxRecent: number;
+  private readonly ollamaPause?: OllamaPauseController;
+  private readonly jobsRepo?: JobsRepository;
+  private readonly unsubscribePause?: () => void;
+
   private readonly active = new Map<string, InternalJobEntry>();
   private readonly queue: InternalJobEntry[] = [];
   private readonly recent: CompletedJobSnapshot[] = [];
+  private readonly pendingWrites = new Set<Promise<void>>();
+  private readonly durableHandlers = new Map<string, DurableJobHandler>();
 
-  constructor(
-    private readonly maxConcurrent = 1,
-    private readonly maxRecent = 15
-  ) {}
+  constructor(maxConcurrentOrOptions: number | JobManagerOptions = 1, maxRecentLegacy = 15) {
+    if (typeof maxConcurrentOrOptions === 'number') {
+      this.twoLaneMode = false;
+      this.singleMaxConcurrent = Math.max(1, maxConcurrentOrOptions);
+      this.ioConcurrency = this.singleMaxConcurrent;
+      this.gpuConcurrency = this.singleMaxConcurrent;
+      this.maxRecent = maxRecentLegacy;
+    } else {
+      this.twoLaneMode = true;
+      this.ioConcurrency = Math.max(1, maxConcurrentOrOptions.ioConcurrency ?? 2);
+      this.gpuConcurrency = Math.max(1, maxConcurrentOrOptions.gpuConcurrency ?? 1);
+      this.singleMaxConcurrent = this.ioConcurrency + this.gpuConcurrency;
+      this.maxRecent = maxConcurrentOrOptions.maxRecent ?? 15;
+      this.ollamaPause = maxConcurrentOrOptions.ollamaPause;
+      this.jobsRepo = maxConcurrentOrOptions.jobsRepo;
+
+      if (this.ollamaPause) {
+        this.unsubscribePause = this.ollamaPause.onStateChange((paused) => {
+          if (!paused) {
+            this.pump();
+          }
+        });
+      }
+    }
+  }
+
+  public dispose(): void {
+    this.unsubscribePause?.();
+  }
+
+  public registerDurableHandler(kind: JobType | string, handler: DurableJobHandler): void {
+    this.durableHandlers.set(kind, handler);
+  }
+
+  private trackWrite(work: Promise<unknown>): void {
+    const p = work.then(
+      () => undefined,
+      () => undefined
+    );
+    this.pendingWrites.add(p);
+    void p.finally(() => {
+      this.pendingWrites.delete(p);
+    });
+  }
+
+  public async flushPersistence(): Promise<void> {
+    while (this.pendingWrites.size > 0) {
+      await Promise.all(Array.from(this.pendingWrites));
+    }
+  }
 
   private nextJobId(): string {
     this.seq += 1;
@@ -165,6 +249,14 @@ export class JobManager {
     return this.queue.length;
   }
 
+  private getActiveLaneCount(lane: JobLane): number {
+    let count = 0;
+    for (const entry of Array.from(this.active.values())) {
+      if (entry.lane === lane) count += 1;
+    }
+    return count;
+  }
+
   public hasActiveOrQueuedType(type: JobType): boolean {
     for (const entry of Array.from(this.active.values())) {
       if (entry.type === type && entry.status !== 'cancelling') return true;
@@ -176,6 +268,7 @@ export class JobManager {
     const toSnap = (e: InternalJobEntry): JobSnapshot => ({
       job_id: e.job_id,
       type: e.type,
+      lane: e.lane,
       label: e.label,
       current_step: e.current_step,
       target_url: e.target_url,
@@ -203,9 +296,12 @@ export class JobManager {
 
   public enqueue<T>(
     spec: JobEnqueueSpec,
-    fn: (ctx: JobExecutionContext) => Promise<JobRunOutcome<T>>
+    fn: (ctx: JobExecutionContext) => Promise<JobRunOutcome<T>>,
+    existingDbId?: number | null
   ): { jobId: string; promise: Promise<T> } {
-    const jobId = this.nextJobId();
+    const jobId = existingDbId ? `job-db-${existingDbId}` : this.nextJobId();
+    const lane: JobLane = spec.lane ?? (spec.uses_gpu ? 'gpu' : 'io');
+
     let resolveFn!: (val: T) => void;
     let rejectFn!: (err: unknown) => void;
     const promise = new Promise<T>((res, rej) => {
@@ -213,12 +309,37 @@ export class JobManager {
       rejectFn = rej;
     });
 
+    const initialStep = spec.current_step ?? 'Waiting in queue…';
+
+    let dbInsertPromise: Promise<number | null> | null = null;
+    if (existingDbId) {
+      dbInsertPromise = Promise.resolve(existingDbId);
+    } else if (this.jobsRepo) {
+      dbInsertPromise = this.jobsRepo.insertQueuedJob({
+        kind: spec.type,
+        lane,
+        label: spec.label,
+        targetName: spec.target_url ?? null,
+        sourceId: spec.source_id ?? null,
+        feedId: spec.feed_id ?? null,
+        payload: spec.payload ?? {},
+        progressMessage: initialStep,
+      });
+      this.trackWrite(dbInsertPromise);
+    }
+
     const entry: InternalJobEntry<T> = {
       job_id: jobId,
+      db_id: existingDbId ?? null,
+      db_insert_promise: dbInsertPromise,
       type: spec.type,
+      lane,
       label: spec.label,
-      current_step: spec.current_step ?? 'Waiting in queue…',
+      current_step: initialStep,
       target_url: spec.target_url ?? null,
+      source_id: spec.source_id ?? null,
+      feed_id: spec.feed_id ?? null,
+      payload: spec.payload ?? {},
       progress_current: spec.progress_current ?? 0,
       progress_total: spec.progress_total ?? null,
       uses_gpu: spec.uses_gpu,
@@ -232,15 +353,17 @@ export class JobManager {
       reject: rejectFn,
     };
 
+    if (dbInsertPromise && !existingDbId) {
+      void dbInsertPromise.then((id) => {
+        if (id !== null) entry.db_id = id;
+      });
+    }
+
     this.queue.push(entry);
     this.pump();
     return { jobId, promise };
   }
 
-  /**
-   * Enqueues a job and resolves to `fallbackOnCancel` if cancelled by user,
-   * while still recording `outcome: 'cancelled'` in `recent` history.
-   */
   public enqueueSafe<T>(
     spec: JobEnqueueSpec,
     fallbackOnCancel: T,
@@ -256,6 +379,29 @@ export class JobManager {
     return { jobId, promise: safePromise };
   }
 
+  private persistJobFinished(
+    entry: InternalJobEntry,
+    status: 'succeeded' | 'failed' | 'cancelled',
+    progressMessage: string,
+    resultSummary: string | null,
+    errorMessage: string | null
+  ): void {
+    if (!this.jobsRepo || !entry.db_insert_promise) return;
+    const repo = this.jobsRepo;
+    this.trackWrite(
+      entry.db_insert_promise.then(async (dbId) => {
+        if (dbId === null) return;
+        await repo.markJobFinished({
+          dbId,
+          status,
+          progressMessage,
+          resultSummary,
+          errorMessage,
+        });
+      })
+    );
+  }
+
   public cancelJob(jobId: string): {
     ok: boolean;
     job_id: string;
@@ -267,9 +413,17 @@ export class JobManager {
       const [removed] = this.queue.splice(qIdx, 1);
       const abortErr = createAbortError('Cancelled before starting');
       removed.controller.abort(abortErr);
+      this.persistJobFinished(
+        removed,
+        'cancelled',
+        'Cancelled while queued',
+        'Cancelled from queue by user',
+        null
+      );
       this.pushRecent({
         job_id: removed.job_id,
         type: removed.type,
+        lane: removed.lane,
         label: removed.label,
         last_step: 'Cancelled while queued',
         target_url: removed.target_url,
@@ -323,9 +477,17 @@ export class JobManager {
     for (const q of queuedItems) {
       const abortErr = createAbortError('Cancelled by Stop All');
       q.controller.abort(abortErr);
+      this.persistJobFinished(
+        q,
+        'cancelled',
+        'Cancelled while queued',
+        'Cleared from queue via Stop All Jobs',
+        null
+      );
       this.pushRecent({
         job_id: q.job_id,
         type: q.type,
+        lane: q.lane,
         label: q.label,
         last_step: 'Cancelled while queued',
         target_url: q.target_url,
@@ -357,17 +519,108 @@ export class JobManager {
     };
   }
 
-  private pump(): void {
-    while (this.active.size < this.maxConcurrent && this.queue.length > 0) {
-      const next = this.queue.shift()!;
-      next.status = 'running';
-      next.started_ms = Date.now();
-      next.started_at = new Date(next.started_ms).toISOString();
-      if (next.current_step === 'Waiting in queue…') {
-        next.current_step = 'Starting…';
+  public async recoverOrphanedJobs(): Promise<{ requeued: number; failed: number }> {
+    if (!this.jobsRepo) return { requeued: 0, failed: 0 };
+    const counts = await this.jobsRepo.recoverOrphanedRunningJobs();
+    await this.drainPersistedOrphanQueue('io');
+    if (!this.ollamaPause?.isPaused()) {
+      await this.drainPersistedOrphanQueue('gpu');
+    }
+    return counts;
+  }
+
+  private async drainPersistedOrphanQueue(lane: JobLane): Promise<void> {
+    if (!this.jobsRepo) return;
+    const knownIds = [
+      ...Array.from(this.active.values()).map((e) => e.db_id),
+      ...this.queue.map((e) => e.db_id),
+    ].filter((id): id is number => typeof id === 'number' && id > 0);
+
+    while (true) {
+      const claimed = await this.jobsRepo.claimNextOrphanedQueuedJob(lane, knownIds);
+      if (!claimed) break;
+      knownIds.push(claimed.id);
+
+      const handler = this.durableHandlers.get(claimed.kind);
+      if (!handler) {
+        await this.jobsRepo.markJobFinished({
+          dbId: claimed.id,
+          status: 'failed',
+          progressMessage: 'No durable handler registered',
+          resultSummary: null,
+          errorMessage: `No durable job handler registered for kind "${claimed.kind}"`,
+        });
+        continue;
       }
-      this.active.set(next.job_id, next);
-      void this.executeEntry(next);
+
+      const handle = this.enqueue(
+        {
+          type: claimed.kind as JobType,
+          lane: claimed.lane,
+          label: claimed.label,
+          current_step: claimed.progress_message ?? 'Resumed after restart…',
+          target_url: claimed.target_name,
+          source_id: claimed.source_id,
+          feed_id: claimed.feed_id,
+          payload: claimed.payload,
+          uses_gpu: claimed.lane === 'gpu',
+        },
+        async (ctx) => {
+          const res = await handler(claimed, ctx);
+          return { result: undefined, summary: res.summary ?? 'Completed recovered job' };
+        },
+        claimed.id
+      );
+      void handle.promise.catch(() => {});
+    }
+  }
+
+  private canStartEntry(entry: InternalJobEntry): boolean {
+    if (!this.twoLaneMode) {
+      return this.active.size < this.singleMaxConcurrent;
+    }
+    if (entry.lane === 'io') {
+      return this.getActiveLaneCount('io') < this.ioConcurrency;
+    }
+    if (this.ollamaPause?.isPaused()) {
+      return false;
+    }
+    return this.getActiveLaneCount('gpu') < this.gpuConcurrency;
+  }
+
+  private pump(): void {
+    let progressed = true;
+    while (progressed && this.queue.length > 0) {
+      progressed = false;
+      for (let i = 0; i < this.queue.length; i++) {
+        const candidate = this.queue[i];
+        if (!this.canStartEntry(candidate)) continue;
+
+        this.queue.splice(i, 1);
+        candidate.status = 'running';
+        candidate.started_ms = Date.now();
+        candidate.started_at = new Date(candidate.started_ms).toISOString();
+        if (candidate.current_step === 'Waiting in queue…') {
+          candidate.current_step = 'Starting…';
+        }
+        this.active.set(candidate.job_id, candidate);
+
+        if (this.jobsRepo && candidate.db_insert_promise) {
+          const repo = this.jobsRepo;
+          const stepMsg = candidate.current_step;
+          this.trackWrite(
+            candidate.db_insert_promise.then(async (dbId) => {
+              if (dbId !== null) {
+                await repo.markJobRunning(dbId, stepMsg);
+              }
+            })
+          );
+        }
+
+        void this.executeEntry(candidate);
+        progressed = true;
+        break;
+      }
     }
   }
 
@@ -384,6 +637,25 @@ export class JobManager {
         if (patch.progress_current !== undefined) entry.progress_current = patch.progress_current;
         if (patch.progress_total !== undefined) entry.progress_total = patch.progress_total;
         if (patch.uses_gpu !== undefined) entry.uses_gpu = patch.uses_gpu;
+
+        if (this.jobsRepo && entry.db_insert_promise) {
+          const repo = this.jobsRepo;
+          const snapLabel = entry.label;
+          const snapTarget = entry.target_url;
+          const snapStep = entry.current_step;
+          this.trackWrite(
+            entry.db_insert_promise.then(async (dbId) => {
+              if (dbId !== null) {
+                await repo.updateJobProgress({
+                  dbId,
+                  label: snapLabel,
+                  targetName: snapTarget,
+                  progressMessage: snapStep,
+                });
+              }
+            })
+          );
+        }
       },
       throwIfAborted: () => throwIfAborted(entry.controller.signal),
     };
@@ -394,9 +666,12 @@ export class JobManager {
       ctx.throwIfAborted();
       const finishedMs = Date.now();
       this.active.delete(entry.job_id);
+      const summary = out.summary ?? 'Completed';
+      this.persistJobFinished(entry, 'succeeded', entry.current_step, summary, null);
       this.pushRecent({
         job_id: entry.job_id,
         type: entry.type,
+        lane: entry.lane,
         label: entry.label,
         last_step: entry.current_step,
         target_url: entry.target_url,
@@ -407,16 +682,26 @@ export class JobManager {
         finished_at: new Date(finishedMs).toISOString(),
         duration_ms: Math.max(0, finishedMs - (entry.started_ms ?? finishedMs)),
         outcome: 'completed',
-        summary: out.summary ?? 'Completed',
+        summary,
       });
       entry.resolve(out.result);
     } catch (err) {
       const finishedMs = Date.now();
       this.active.delete(entry.job_id);
       const cancelled = entry.controller.signal.aborted || isAbortError(err);
+      const errMsg = (err as Error)?.message || 'Job failed';
+      const summary = cancelled ? 'Cancelled by user' : errMsg;
+      this.persistJobFinished(
+        entry,
+        cancelled ? 'cancelled' : 'failed',
+        entry.current_step,
+        cancelled ? summary : null,
+        cancelled ? null : errMsg
+      );
       this.pushRecent({
         job_id: entry.job_id,
         type: entry.type,
+        lane: entry.lane,
         label: entry.label,
         last_step: entry.current_step,
         target_url: entry.target_url,
@@ -427,9 +712,7 @@ export class JobManager {
         finished_at: new Date(finishedMs).toISOString(),
         duration_ms: Math.max(0, finishedMs - (entry.started_ms ?? finishedMs)),
         outcome: cancelled ? 'cancelled' : 'failed',
-        summary: cancelled
-          ? 'Cancelled by user'
-          : (err as Error)?.message || 'Job failed',
+        summary,
       });
       entry.reject(cancelled ? createAbortError('Cancelled by user') : err);
     } finally {

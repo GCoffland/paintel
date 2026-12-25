@@ -2,6 +2,7 @@
   import {
     createPaintelClient,
     type Feed,
+    type SourceItem,
     type TagItem,
   } from '$lib/api/client.js';
   import {
@@ -15,11 +16,13 @@
     safeTrim,
   } from '$lib/ui-helpers.js';
   import InfoTooltip from './InfoTooltip.svelte';
+  import SourceMultiSelect from './SourceMultiSelect.svelte';
   import TagMultiSelect from './TagMultiSelect.svelte';
 
   interface Props {
     feed: Feed | null;
     tags: TagItem[];
+    sources?: SourceItem[];
     isCreateMode?: boolean;
     onSaved: (saved: Feed) => void;
     onDeleted?: (slug: string) => void;
@@ -28,6 +31,7 @@
   let {
     feed,
     tags,
+    sources = [],
     isCreateMode = false,
     onSaved,
     onDeleted,
@@ -42,6 +46,8 @@
   let slug = $state('');
   let allowedTypes = $state<Feed['allowed_types']>([...ALL_FEED_ENTITY_TYPES]);
   let hoveredEntityType = $state<Feed['allowed_types'][number] | null>(null);
+  let includeSourceIds = $state<number[]>([]);
+  let excludeSourceIds = $state<number[]>([]);
   let seedTopicsText = $state('');
   let requireAllTags = $state<string[]>([]);
   let requireAnyTags = $state<string[]>([]);
@@ -68,6 +74,8 @@
     countActiveAdvancedFilters({
       isCreateMode,
       slug,
+      includeSourceIds,
+      excludeSourceIds,
       requireAnyTags,
       requireAllTags,
       requireAnyKwText,
@@ -88,6 +96,8 @@
       name = '';
       slug = '';
       allowedTypes = [...ALL_FEED_ENTITY_TYPES];
+      includeSourceIds = [];
+      excludeSourceIds = [];
       seedTopicsText = '';
       requireAllTags = [];
       requireAnyTags = [];
@@ -115,6 +125,8 @@
     name = f.name;
     slug = f.slug;
     allowedTypes = [...f.allowed_types];
+    includeSourceIds = [...(f.include_source_ids ?? [])];
+    excludeSourceIds = [...(f.exclude_source_ids ?? [])];
     seedTopicsText = f.seed_topics.join(', ');
     requireAllTags = [...f.require_all_tags];
     requireAnyTags = [...f.require_any_tags];
@@ -139,6 +151,8 @@
     const existingAdv = countActiveAdvancedFilters({
       isCreateMode: false,
       slug: f.slug,
+      includeSourceIds: f.include_source_ids,
+      excludeSourceIds: f.exclude_source_ids,
       requireAnyTags: f.require_any_tags,
       requireAllTags: f.require_all_tags,
       requireAnyKwText: f.require_any_keywords.join(', '),
@@ -187,6 +201,8 @@
         name,
         slug: isCreateMode ? slug : undefined,
         allowedTypes,
+        includeSourceIds,
+        excludeSourceIds,
         seedTopicsText,
         requireAllTags,
         requireAnyTags,
@@ -482,6 +498,36 @@
                 bind:value={slug}
                 placeholder="Auto-generated from Feed Name"
               />
+            </div>
+          {/if}
+
+          {#if sources.length > 0}
+            <div class="adv-group">
+              <div class="adv-group-title">Source Provenance Filters</div>
+              <div class="two-col tags-grid">
+                <SourceMultiSelect
+                  label="Only Include Specific Sources"
+                  {sources}
+                  selectedIds={includeSourceIds}
+                  variant="primary"
+                  optional={true}
+                  placeholder="Show posts only from selected sources…"
+                  helpText="Limits this feed to posts discovered or re-published by at least one of these sources (uses full multi-source provenance)."
+                  helpExample="Example: Pick 4 engineering RSS blogs to build a dedicated tech stream."
+                  onChange={(next) => (includeSourceIds = next)}
+                />
+                <SourceMultiSelect
+                  label="Hide Specific Sources"
+                  {sources}
+                  selectedIds={excludeSourceIds}
+                  variant="danger"
+                  optional={true}
+                  placeholder="Hide posts from noisy sources…"
+                  helpText="Hides any post linked to one of these sources from this feed without pausing the source globally."
+                  helpExample="Example: Hide a high-volume aggregator from a focused local events feed."
+                  onChange={(next) => (excludeSourceIds = next)}
+                />
+              </div>
             </div>
           {/if}
 

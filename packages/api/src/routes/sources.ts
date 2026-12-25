@@ -113,6 +113,8 @@ export function registerSourcesRoutes(ctx: RouteContext): void {
         regionHint: safeStr(b.region_hint) || null,
         defaultCoordsWkt: coordsWkt,
         pollIntervalMins: b.poll_interval_mins ?? null,
+        extractionMode: b.extraction_mode ?? 'llm_extract',
+        defaultEntityType: b.default_entity_type ?? 'article',
       });
 
       if (resolvedType === 'rss' && mfId !== null && savedRow) {
@@ -135,6 +137,8 @@ export function registerSourcesRoutes(ctx: RouteContext): void {
             first_failing_at: null,
             empty_polls: 0,
             poll_interval_mins: savedRow.poll_interval_mins,
+            extraction_mode: savedRow.extraction_mode,
+            default_entity_type: savedRow.default_entity_type,
           },
           { skipMinifluxRefresh: true }
         );
@@ -248,6 +252,8 @@ export function registerSourcesRoutes(ctx: RouteContext): void {
         hasPollInterval: b.poll_interval_mins !== undefined,
         pollIntervalMins: b.poll_interval_mins ?? null,
         isVerifiedHub: b.is_verified_hub ?? null,
+        extractionMode: b.extraction_mode ?? null,
+        defaultEntityType: b.default_entity_type ?? null,
       });
 
       if (!updated) {

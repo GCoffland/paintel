@@ -67,8 +67,8 @@
         <div class="job-card job-card-running">
           <div class="job-top-row">
             <div class="job-title-wrap">
-              <span class={['compute-badge', job.uses_gpu ? 'badge-gpu' : 'badge-cpu']}>
-                {job.uses_gpu ? 'GPU' : 'CPU/Net'}
+              <span class={['compute-badge', job.lane === 'gpu' || job.uses_gpu ? 'badge-gpu' : 'badge-cpu']}>
+                {job.lane === 'gpu' || job.uses_gpu ? 'GPU Lane' : 'IO Lane'}
               </span>
               <strong>{job.label}</strong>
               <span class="job-timer" title="Elapsed run time">
@@ -120,8 +120,8 @@
           <div class="job-top-row">
             <div class="job-title-wrap">
               <span class="pill">Queued #{idx + 1}</span>
-              <span class={['compute-badge', q.uses_gpu ? 'badge-gpu' : 'badge-cpu']}>
-                {q.uses_gpu ? 'GPU' : 'CPU/Net'}
+              <span class={['compute-badge', q.lane === 'gpu' || q.uses_gpu ? 'badge-gpu' : 'badge-cpu']}>
+                {q.lane === 'gpu' || q.uses_gpu ? 'GPU Lane' : 'IO Lane'}
               </span>
               <strong>{q.label}</strong>
             </div>
@@ -158,8 +158,8 @@
               <span class={['outcome-pill', `outcome-${rec.outcome}`]}>
                 {rec.outcome}
               </span>
-              <span class={['compute-badge', rec.uses_gpu ? 'badge-gpu' : 'badge-cpu']}>
-                {rec.uses_gpu ? 'GPU' : 'CPU/Net'}
+              <span class={['compute-badge', rec.lane === 'gpu' || rec.uses_gpu ? 'badge-gpu' : 'badge-cpu']}>
+                {rec.lane === 'gpu' || rec.uses_gpu ? 'GPU Lane' : 'IO Lane'}
               </span>
               <strong>{rec.label}</strong>
               <span class="muted">— {rec.summary}</span>

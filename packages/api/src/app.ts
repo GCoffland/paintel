@@ -89,7 +89,7 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
       info: {
         title: 'paintel-api',
         description: 'Personal World-Model & Standing-Query Engine REST API',
-        version: '0.1.5',
+        version: '0.1.6',
       },
       components: {
         securitySchemes: {
@@ -126,6 +126,7 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
 
   app.addHook('onClose', async () => {
     scheduler.stop();
+    pipeline.jobs.dispose();
     pipeline.ollamaPause.dispose();
     if (ownsPool) {
       await pool.end();

@@ -4,12 +4,15 @@ import {
   CustomRuleSchema,
   EntityTypeSchema,
   FeedStreamFilterSchema,
+  JobLaneSchema,
   JobOutcomeSchema,
   JobStatusSchema,
   JobTypeSchema,
   PipelineStageSchema,
   ReactionInputSchema,
   ReactionTypeSchema,
+  SourceDefaultEntityTypeSchema,
+  SourceExtractionModeSchema,
   SourceStatusSchema,
   SourceTypeSchema,
 } from '@paintel/shared';
@@ -102,6 +105,8 @@ export const FeedSchema = Type.Object({
   slug: Type.String(),
   name: Type.String(),
   allowed_types: Type.Array(EntityTypeSchema),
+  include_source_ids: Type.Array(Type.Integer()),
+  exclude_source_ids: Type.Array(Type.Integer()),
   require_all_tags: Type.Array(Type.String()),
   require_any_tags: Type.Array(Type.String()),
   exclude_tags: Type.Array(Type.String()),
@@ -134,6 +139,8 @@ export const UpsertFeedBodySchema = Type.Object({
   slug: Type.Optional(Type.String({ pattern: '^[a-z0-9][a-z0-9-]{1,62}$' })),
   name: Type.String({ minLength: 1, maxLength: 120 }),
   allowed_types: Type.Optional(Type.Array(EntityTypeSchema, { minItems: 1 })),
+  include_source_ids: Type.Optional(Type.Array(Type.Integer({ minimum: 1 }))),
+  exclude_source_ids: Type.Optional(Type.Array(Type.Integer({ minimum: 1 }))),
   require_all_tags: Type.Optional(Type.Array(Type.String())),
   require_any_tags: Type.Optional(Type.Array(Type.String())),
   exclude_tags: Type.Optional(Type.Array(Type.String())),
@@ -157,9 +164,15 @@ export const UpsertFeedBodySchema = Type.Object({
   is_active: Type.Optional(Type.Boolean()),
 });
 
+export const ItemSourceRefSchema = Type.Object({
+  id: Type.Number(),
+  name: Type.String(),
+});
+
 export const FeedItemCardSchema = Type.Object({
   id: Type.Number(),
   source_id: Type.Union([Type.Number(), Type.Null()]),
+  sources: Type.Array(ItemSourceRefSchema),
   url: Type.String(),
   entity_type: EntityTypeSchema,
   title: Type.String(),
@@ -195,6 +208,7 @@ export const FeedItemCardSchema = Type.Object({
     z_pos: Type.Number(),
     z_pos_combined: Type.Number(),
     z_neg: Type.Number(),
+    z_source: Type.Number(),
     z_age: Type.Number(),
     z_jitter: Type.Number(),
   }),
@@ -235,6 +249,7 @@ export const FilterFunnelResponseSchema = Type.Object({
   stages: Type.Object({
     total_live: Type.Number(),
     after_types: Type.Number(),
+    after_sources: Type.Number(),
     after_tags: Type.Number(),
     after_keywords: Type.Number(),
     after_geography: Type.Number(),
@@ -390,6 +405,8 @@ export const SourceSchema = Type.Object({
   first_failing_at: Type.Optional(Type.Union([Type.String(), Type.Null()])),
   empty_polls: Type.Number(),
   poll_interval_mins: Type.Union([Type.Number(), Type.Null()]),
+  extraction_mode: SourceExtractionModeSchema,
+  default_entity_type: SourceDefaultEntityTypeSchema,
   last_polled_at: Type.Union([Type.String(), Type.Null()]),
   created_at: Type.String(),
 });
@@ -411,6 +428,8 @@ export const CreateSourceBodySchema = Type.Object({
   poll_interval_mins: Type.Optional(
     Type.Union([Type.Integer({ minimum: 1, maximum: 10080 }), Type.Null()])
   ),
+  extraction_mode: Type.Optional(SourceExtractionModeSchema),
+  default_entity_type: Type.Optional(SourceDefaultEntityTypeSchema),
 });
 
 export const ImportOpmlResponseSchema = Type.Object({
@@ -433,6 +452,8 @@ export const PatchSourceBodySchema = Type.Object({
     Type.Union([Type.Integer({ minimum: 1, maximum: 10080 }), Type.Null()])
   ),
   is_verified_hub: Type.Optional(Type.Boolean()),
+  extraction_mode: Type.Optional(SourceExtractionModeSchema),
+  default_entity_type: Type.Optional(SourceDefaultEntityTypeSchema),
 });
 
 export const JobAckSchema = Type.Object({
@@ -445,6 +466,7 @@ export const JobAckSchema = Type.Object({
 export const JobSnapshotSchema = Type.Object({
   job_id: Type.String(),
   type: JobTypeSchema,
+  lane: JobLaneSchema,
   label: Type.String(),
   current_step: Type.String(),
   target_url: Type.Union([Type.String(), Type.Null()]),
@@ -459,6 +481,7 @@ export const JobSnapshotSchema = Type.Object({
 export const CompletedJobSnapshotSchema = Type.Object({
   job_id: Type.String(),
   type: JobTypeSchema,
+  lane: JobLaneSchema,
   label: Type.String(),
   last_step: Type.String(),
   target_url: Type.Union([Type.String(), Type.Null()]),

@@ -8,6 +8,7 @@ import {
   parseOptionalNumber,
   buildUpsertFeedPayload,
   filterAvailableTags,
+  filterAvailableSources,
   ENTITY_TYPE_METADATA,
   countActiveAdvancedFilters,
   probabilityToPercent,
@@ -355,5 +356,34 @@ describe('paintel-web Card & Calendar Pure UI Helpers', () => {
     const baseNow = Date.parse('2026-12-25T10:00:00.000Z');
     expect(formatPauseUntilLabel(null, baseNow)).toBe('Until manually resumed');
     expect(formatPauseUntilLabel('2026-12-25T10:30:00.000Z', baseNow)).toContain('30m');
+  });
+
+  it('includes deduplicated include_source_ids/exclude_source_ids in feed payloads, counts active source filters, and filters available sources cleanly', () => {
+    const payload = buildUpsertFeedPayload({
+      name: 'Curated Tech',
+      includeSourceIds: [12, 4, 12],
+      excludeSourceIds: [9],
+    });
+    expect(payload.include_source_ids).toEqual([12, 4]);
+    expect(payload.exclude_source_ids).toEqual([9]);
+
+    const adv = countActiveAdvancedFilters({
+      includeSourceIds: [12, 4],
+      excludeSourceIds: [9],
+      maxAgeDays: 21,
+      allowUnpriced: true,
+      autoScout: true,
+    });
+    expect(adv.count).toBe(2);
+    expect(adv.summaries).toContain('Only 2 sources');
+    expect(adv.summaries).toContain('Hide 1 source');
+
+    const sampleSources = [
+      { id: 1, name: 'Systems Blog', url: 'https://sys.example.org/rss.xml', status: 'active' as const },
+      { id: 2, name: 'Local Venue', url: 'https://venue.example.org/events', status: 'active' as const },
+      { id: 3, name: 'Spam Site', url: 'https://spam.example.org', status: 'rejected' as const },
+    ];
+    expect(filterAvailableSources(sampleSources, [1], '').map((s) => s.id)).toEqual([2]);
+    expect(filterAvailableSources(sampleSources, [], 'sys').map((s) => s.id)).toEqual([1]);
   });
 });

@@ -1,5 +1,11 @@
-import { canonicalizeUrl, hashUrl, isRedditHost } from '@paintel/shared';
+import {
+  canonicalizeUrl,
+  hashUrl,
+  isRedditHost,
+  type SourceDefaultEntityType,
+} from '@paintel/shared';
 import type { MinifluxEntry } from '../../services/external-clients.js';
+import type { ExtractedRawItem } from '../../services/ollama.js';
 import { buildCandidateFromExtracted, processCandidateItems } from '../item-persister.js';
 import { isAbortError, type JobExecutionContext } from '../job-manager.js';
 import { computeRssFingerprint } from '../pipeline-helpers.js';
@@ -9,6 +15,102 @@ import type {
   SourceRow,
   WorkerDeps,
 } from '../types.js';
+
+function stripHtmlToPlainText(rawHtml: string | null | undefined): string {
+  if (!rawHtml) return '';
+  return rawHtml
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<br\s*\/?>/gi, ' ')
+    .replace(/<\/(p|div|li|h[1-6]|blockquote)>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function pickBestRssImage(entry: MinifluxEntry, baseUrl: string): string | null {
+  const enclosureImg = entry.enclosures?.find((enc) =>
+    /^image\/(jpeg|png|webp|gif|avif)$/i.test(enc.mime_type ?? '')
+  )?.url;
+  if (enclosureImg) {
+    return canonicalizeUrl(enclosureImg, baseUrl) ?? enclosureImg;
+  }
+  const html = entry.content ?? '';
+  const imgMatch = /<img\b[^>]*?\bsrc=["']([^"']+)["']/i.exec(html);
+  if (imgMatch?.[1]) {
+    return canonicalizeUrl(imgMatch[1], baseUrl);
+  }
+  return null;
+}
+
+function buildFastRssExtractedDraft(
+  entry: MinifluxEntry,
+  canonEntryUrl: string,
+  source: SourceRow
+): ExtractedRawItem {
+  const entityType: SourceDefaultEntityType = source.default_entity_type ?? 'article';
+  const plainText = stripHtmlToPlainText(entry.content);
+  const heroImg = pickBestRssImage(entry, source.url);
+  const cleanTitle = (entry.title || '').trim() || source.name;
+
+  if (entityType === 'media') {
+    const vibeCaption = (plainText || cleanTitle).slice(0, 220);
+    return {
+      entity_type: 'media',
+      title: cleanTitle,
+      summary: null,
+      url: canonEntryUrl,
+      image_url: heroImg,
+      starts_at: null,
+      ends_at: null,
+      is_all_day: false,
+      rrule: null,
+      rrule_until: null,
+      location_name: null,
+      location_address: null,
+      is_remote: true,
+      price: null,
+      is_free: false,
+      is_stub: false,
+      tags: [...(source.auto_tags ?? [])],
+      attributes: vibeCaption ? [{ key: 'vibe', value: vibeCaption }] : [],
+    };
+  }
+
+  const summary = plainText ? plainText.slice(0, 360) : null;
+  const attrs: Array<{ key: string; value: string }> = [];
+  if (entry.author && entry.author.trim()) {
+    attrs.push({ key: 'author', value: entry.author.trim().slice(0, 120) });
+  }
+  attrs.push({ key: 'publication', value: source.name.slice(0, 120) });
+
+  return {
+    entity_type: entityType,
+    title: cleanTitle,
+    summary,
+    url: canonEntryUrl,
+    image_url: heroImg,
+    starts_at: null,
+    ends_at: null,
+    is_all_day: false,
+    rrule: null,
+    rrule_until: null,
+    location_name: null,
+    location_address: null,
+    is_remote: entityType === 'discussion' || entityType === 'article',
+    price: null,
+    is_free: false,
+    is_stub: false,
+    tags: [...(source.auto_tags ?? [])],
+    attributes: attrs,
+  };
+}
 
 export async function ingestMinifluxEntriesInternal(
   deps: WorkerDeps,
@@ -46,7 +148,8 @@ export async function ingestMinifluxEntriesInternal(
               auto_tags, timezone_hint, region_hint,
               CASE WHEN default_coords IS NOT NULL THEN ST_Y(default_coords::geometry) ELSE NULL END AS default_lat,
               CASE WHEN default_coords IS NOT NULL THEN ST_X(default_coords::geometry) ELSE NULL END AS default_lng,
-              last_markdown_hash, consecutive_failures, empty_polls, poll_interval_mins
+              last_markdown_hash, consecutive_failures, empty_polls, poll_interval_mins,
+              extraction_mode, default_entity_type
        FROM sources
        WHERE miniflux_feed_id = $1::bigint OR url = $2::text
        LIMIT 1`,
@@ -62,7 +165,8 @@ export async function ingestMinifluxEntriesInternal(
          RETURNING id, name, url, source_type, miniflux_feed_id, status, is_verified_hub,
                    auto_tags, timezone_hint, region_hint,
                    NULL::float8 AS default_lat, NULL::float8 AS default_lng,
-                   last_markdown_hash, consecutive_failures, empty_polls, poll_interval_mins`,
+                   last_markdown_hash, consecutive_failures, empty_polls, poll_interval_mins,
+                   extraction_mode, default_entity_type`,
         [(sample.feed?.title || `Miniflux Feed #${feedId}`).slice(0, 140), canonFeedUrl, feedId]
       );
       source = inserted.rows[0];
@@ -73,7 +177,9 @@ export async function ingestMinifluxEntriesInternal(
       continue;
     }
 
+    const isFastRss = source.extraction_mode === 'fast_rss';
     const candidates: CandidatePrePersist[] = [];
+
     for (const entry of feedEntries) {
       ctx.throwIfAborted();
       seenIdx += 1;
@@ -85,20 +191,54 @@ export async function ingestMinifluxEntriesInternal(
       const urlHash = hashUrl(canonEntryUrl);
       const fp = computeRssFingerprint(entry.title, entry.content, entry.enclosures);
 
-      const suCheck = await deps.pool.query<{ rss_fingerprint: string | null }>(
-        `SELECT rss_fingerprint FROM seen_urls WHERE url_hash = $1::text`,
+      const suCheck = await deps.pool.query<{
+        rss_fingerprint: string | null;
+        canonical_item_id: number | null;
+      }>(
+        `SELECT rss_fingerprint, canonical_item_id FROM seen_urls WHERE url_hash = $1::text`,
         [urlHash]
       );
       if (suCheck.rows.length > 0 && suCheck.rows[0].rss_fingerprint === fp) {
         await deps.repos.items.touchSeenUrl(urlHash);
+        if (suCheck.rows[0].canonical_item_id) {
+          await deps.repos.items.upsertItemSource(
+            Number(suCheck.rows[0].canonical_item_id),
+            source.id
+          );
+        }
         processedEntryIds.push(entry.id);
         continue;
       }
 
-      const enclosureImg = entry.enclosures?.find((enc) =>
-        /^image\/(jpeg|png|webp|gif|avif)$/i.test(enc.mime_type ?? '')
-      )?.url;
+      const pubIso = entry.published_at
+        ? new Date(entry.published_at).toISOString()
+        : new Date().toISOString();
 
+      if (isFastRss) {
+        ctx.update({
+          current_step: `Fast-Track RSS (${seenIdx}/${entries.length}): "${(entry.title || '').slice(0, 60)}"`,
+          target_url: canonEntryUrl,
+          progress_current: seenIdx,
+          progress_total: entries.length,
+          uses_gpu: true,
+        });
+        const draft = buildFastRssExtractedDraft(entry, canonEntryUrl, source);
+        const built = buildCandidateFromExtracted(
+          draft,
+          source,
+          pubIso,
+          stripHtmlToPlainText(entry.content).slice(0, 10_000),
+          true,
+          fp
+        );
+        if (built) {
+          candidates.push({ ...built, isFastRss: true });
+        }
+        processedEntryIds.push(entry.id);
+        continue;
+      }
+
+      const enclosureImg = pickBestRssImage(entry, source.url);
       const mdSnippet = `# ${entry.title}\nURL: ${canonEntryUrl}\n${enclosureImg ? `Image: ${enclosureImg}\n` : ''}\n${entry.content ?? ''}`;
       try {
         ctx.update({
@@ -118,9 +258,6 @@ export async function ingestMinifluxEntriesInternal(
           isLeafScrape: true,
           signal: ctx.signal,
         });
-        const pubIso = entry.published_at
-          ? new Date(entry.published_at).toISOString()
-          : new Date().toISOString();
 
         if (extracted.items.length > 0) {
           const raw = extracted.items[0];
@@ -156,7 +293,7 @@ export async function ingestMinifluxEntriesInternal(
         items_in: feedEntries.length,
         items_out: outCount,
         duration_ms: Date.now() - startMs,
-        message: `Ingested ${outCount}/${feedEntries.length} Miniflux entries for ${source.name}`,
+        message: `Ingested ${outCount}/${feedEntries.length} Miniflux entries for ${source.name}${isFastRss ? ' (fast_rss)' : ''}`,
       });
     }
   }

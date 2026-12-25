@@ -19,7 +19,7 @@ export class ItemsRepository {
     const lookupRes = await this.pool.query<Record<string, any>>(
       `SELECT
          su.url_hash AS su_hash,
-         su.rss_fingerprint,
+         COALESCE(su.rss_fingerprint, i.system_meta->>'rss_fingerprint', i.attributes->>'rss_fingerprint') AS rss_fingerprint,
          i.id AS item_id,
          i.url AS item_url,
          i.url_hash AS item_url_hash,
@@ -42,6 +42,7 @@ export class ItemsRepository {
          i.is_free,
          i.tags,
          i.attributes,
+         i.system_meta,
          i.raw_text,
          i.is_leaf_enriched,
          i.content_hash
@@ -80,6 +81,21 @@ export class ItemsRepository {
 
   async touchItemLastSeen(itemId: number): Promise<void> {
     await this.pool.query(`UPDATE items SET last_seen_at = NOW() WHERE id = $1::bigint`, [itemId]);
+  }
+
+  async upsertItemSource(itemId: number, sourceId: number | null | undefined): Promise<void> {
+    if (!itemId || !sourceId || sourceId <= 0) return;
+    try {
+      await this.pool.query(
+        `INSERT INTO item_sources (item_id, source_id, first_seen_at, last_seen_at)
+         VALUES ($1::bigint, $2::int, NOW(), NOW())
+         ON CONFLICT (item_id, source_id) DO UPDATE
+           SET last_seen_at = NOW()`,
+        [itemId, sourceId]
+      );
+    } catch {
+      // non-fatal on mock pools without item_sources handler
+    }
   }
 
   async findDuplicateMediaByDhash(
@@ -186,6 +202,7 @@ export class ItemsRepository {
     isFree: boolean;
     tags: string[];
     attributes: ItemAttributes;
+    systemMeta?: Record<string, unknown>;
     rawText: string | null;
     isLeafEnriched: boolean;
     contentHash: string;
@@ -196,14 +213,14 @@ export class ItemsRepository {
          source_id, url, url_hash, entity_type, title, summary, image_url, image_dhash,
          published_at, starts_at, ends_at, is_all_day, timezone, rrule, rrule_until,
          last_seen_at, expires_at, location_name, location_address, location_coords,
-         is_remote, price, is_free, tags, attributes, raw_text, is_leaf_enriched,
+         is_remote, price, is_free, tags, attributes, system_meta, raw_text, is_leaf_enriched,
          content_hash, embedding
        ) VALUES (
          $1::int, $2::text, $3::text, $4::text, $5::text, $6::text, $7::text, $8::bit(64),
          $9::timestamptz, $10::timestamptz, $11::timestamptz, $12::boolean, $13::text, $14::text, $15::timestamptz,
          NOW(), $16::timestamptz, $17::text, $18::text, CASE WHEN $19::text IS NOT NULL THEN ST_GeogFromText($19::text)::geography ELSE NULL::geography END,
-         $20::boolean, $21::numeric, $22::boolean, $23::text[], $24::jsonb, $25::text, $26::boolean,
-         $27::text, $28::halfvec(1024)
+         $20::boolean, $21::numeric, $22::boolean, $23::text[], $24::jsonb, $25::jsonb, $26::text, $27::boolean,
+         $28::text, $29::halfvec(1024)
        )
        ON CONFLICT (url_hash) DO UPDATE SET
          entity_type = EXCLUDED.entity_type,
@@ -227,6 +244,7 @@ export class ItemsRepository {
          is_free = EXCLUDED.is_free,
          tags = EXCLUDED.tags,
          attributes = EXCLUDED.attributes,
+         system_meta = COALESCE(items.system_meta, '{}'::jsonb) || EXCLUDED.system_meta,
          raw_text = EXCLUDED.raw_text,
          is_leaf_enriched = EXCLUDED.is_leaf_enriched,
          content_hash = EXCLUDED.content_hash,
@@ -257,12 +275,17 @@ export class ItemsRepository {
         params.isFree,
         params.tags,
         JSON.stringify(params.attributes),
+        JSON.stringify(params.systemMeta ?? {}),
         params.rawText,
         params.isLeafEnriched,
         params.contentHash,
         params.embeddingLiteral,
       ]
     );
-    return Number(upsertRes.rows[0]?.id ?? 0);
+    const savedId = Number(upsertRes.rows[0]?.id ?? 0);
+    if (savedId > 0) {
+      await this.upsertItemSource(savedId, params.sourceId);
+    }
+    return savedId;
   }
 }

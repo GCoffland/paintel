@@ -20,10 +20,10 @@
 | **ntfy** *(optional)* | Configurable | Push notifications for high-probability matches and $\ge 5\%$ listing price drops. |
 
 ### Key Features
-- **7-Entity Standing Queries:** Combines fast SQL 4W hard predicates (entity types, boolean semantic tags, materialized GIN full-text positive/negative keywords, PostGIS `ST_DWithin` radius + remote toggle, price guards, and temporal recency/calendar windows) with asynchronous LLM standing rules (`strict` or `permissive`).
-- **Bayesian Log-Odds, Canopy Taste Learning & Inbox Triage (`✨ Unseen` / `❤️ Liked` / `📚 All`):** Feed Stream defaults to `Unseen` (`?filter=unseen | liked | all`) with live pill counts, inline reaction Undo, standalone 1-tap `✓ Dismiss` (0 taste impact) + `✓ Dismiss Visible Page` batch dismissal, `❤️` badges on liked Calendar events, and hold-click/right-click reaction popovers (`Love +2.0`, `Like +1.0`, `Kinda into it +0.5`, `Less like this -1.0`, `Veto vibe -4.0`) training up to 64 L2-normalized Canopy prototypes per feed.
-- **Headless Miniflux RSS & OPML Management + Global/Per-Source Polling & 24h Backoff:** Manage all RSS/Atom feeds and OPML imports directly inside `/sources` (`Auto-Detect (Prefer RSS)` via Miniflux `POST /v1/discover`, raw OPML upload via `POST /v1/import`, 2-way pause/resume/reject/refresh lifecycle), configure a Global Default Polling Rate (`GET / PATCH /api/settings`) with optional per-source overrides (`1m..24h` or custom minutes, checked every 60s), and guard transient scrape outages with exponential retry backoff (`<= 360m` cap) requiring both $\ge 6$ failures and $\ge 24\text{h}$ failure span before auto-pausing.
-- **VRAM-Preserving Ollama Pause / Resume Latch:** `OllamaPauseController` (`POST /api/ollama/pause` `30m / 1h / 4h / Until resumed`) holds outgoing `/api/chat` and `/api/embed` calls on an async in-memory latch (persisted in `system_settings`) without ever sending `keep_alive: 0` or unloading models from GPU VRAM, draining queued jobs and webhooks automatically on resume or timer expiry.
+- **7-Entity Standing Queries & Per-Feed Source Provenance Filters:** Combines fast SQL hard predicates (entity types, per-feed multi-source `include_source_ids` / `exclude_source_ids` over `item_sources`, boolean semantic tags, materialized GIN full-text positive/negative keywords, PostGIS `ST_DWithin` radius + remote toggle, price guards, and temporal recency/calendar windows) with asynchronous LLM standing rules (`strict` or `permissive`).
+- **Hybrid Bayesian Log-Odds, Canopy Prototypes, Source Affinity (`z_source`) & Inbox Triage (`✨ Unseen` / `❤️ Liked` / `📚 All`):** Feed Stream defaults to `Unseen` (`?filter=unseen | liked | all`) with live pill counts, inline reaction Undo, standalone 1-tap `✓ Dismiss` (0 taste impact) + `✓ Dismiss Visible Page` batch dismissal, `❤️` badges on liked Calendar events, up to 64 L2-normalized Canopy prototypes per feed, and a clamped Laplace-smoothed per-feed source affinity prior (`z_source ∈ [-1.25, +0.75]`) learned from historical reactions.
+- **Headless Miniflux Management, Scoped Two-Tier RSS (`llm_extract` vs `fast_rss`) & 24h Backoff:** Manage all RSS/Atom feeds and OPML imports directly inside `/sources` (`Auto-Detect (Prefer RSS)` via Miniflux `POST /v1/discover`, raw OPML upload via `POST /v1/import`, 2-way pause/resume/reject/refresh lifecycle), opt pure blogs/news/meme RSS sources into **`fast_rss`** (embed-only + zero-LLM cosine tag matching, ~100x faster while keeping **`llm_extract`** as default for prose event/venue feeds), and configure Global/Per-Source polling intervals (`GET / PATCH /api/settings`) with 24h exponential failure backoff.
+- **2-Lane Persistent PostgreSQL Work Queue (`io` vs `gpu`) & VRAM-Preserving Ollama Pause Latch:** `JobManager` persists jobs in `background_jobs` with crash recovery and runs non-LLM tasks (`.ics` refreshes, OPML/feed-list syncs, SearXNG scout, geocoding, GC) on an unblocked **`io` lane (`concurrency = 2`)** while isolating inference onto a **`gpu` lane (`concurrency = 1`)** gated by `OllamaPauseController` (`POST /api/ollama/pause`, never sending `keep_alive: 0` or unloading VRAM models) with instant `AbortController` HTTP socket cancellation.
 - **Anti-Zombie & Ratchet Ingestion:** Single-join 3-state `seen_urls` gate, static-hub 35-day `RRULE` rolling lease renewal, 1-hop leaf enrichment, `sharp` 64-bit `dHash` HNSW meme deduplication, cross-source event merging (`±1h` + `250m`), and price-drop tracking (`attributes.previous_price`).
 - **DST-Safe Server-Side Calendar, CARTO Dark Map & URL-Driven SvelteKit UI:** Pre-write `UID` / `RECURRENCE-ID` `.ics` grouping with Windows-to-IANA `TZID` normalization and floating `Date.UTC` `rrule.js` expansion across DST transitions; SSR-preloaded SvelteKit URL routing (`/feeds/[slug]`, `/calendar`, `/map`, `/bookmarks`, `/tags`, `/sources`, `/health`) with CARTO Dark Matter hotspot map tiles and progressive-disclosure feed builder tooltips.
 - **Live Job Control & Instant HTTP Socket Cancellation:** Serialized `JobManager` queue tracks active, queued, and recent background jobs with live progress, target URLs, and `[GPU]` / `[CPU/Net]` badges; cancelling a job triggers `AbortController` down into in-flight Ollama, Firecrawl, SearXNG, geocoder, and SSRF-guarded HTTP sockets so GPU generation stops immediately.
@@ -131,7 +131,7 @@ apt-get install -y paintel-web
 #### A. Install `paintel-api` (`:4000`)
 
 ```bash
-apt install ./dist-deb/paintel-api_0.1.5-1_amd64.deb
+apt install ./dist-deb/paintel-api_0.1.6-1_amd64.deb
 $EDITOR /etc/paintel/paintel-api.env
 systemctl start paintel-api
 systemctl status paintel-api
@@ -152,7 +152,7 @@ In Miniflux (`Settings -> Integrations -> Webhook`):
 #### B. Install `paintel-web` (`:3000`)
 
 ```bash
-apt install ./dist-deb/paintel-web_0.1.7-1_amd64.deb
+apt install ./dist-deb/paintel-web_0.1.8-1_amd64.deb
 $EDITOR /etc/paintel/paintel-web.env
 systemctl start paintel-web
 systemctl status paintel-web

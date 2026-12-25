@@ -3,7 +3,7 @@
   "info": {
     "title": "paintel-api",
     "description": "Personal World-Model & Standing-Query Engine REST API",
-    "version": "0.1.5"
+    "version": "0.1.6"
   },
   "components": {
     "securitySchemes": {
@@ -834,6 +834,8 @@
                       "slug",
                       "name",
                       "allowed_types",
+                      "include_source_ids",
+                      "exclude_source_ids",
                       "require_all_tags",
                       "require_any_tags",
                       "exclude_tags",
@@ -915,6 +917,18 @@
                               ]
                             }
                           ]
+                        }
+                      },
+                      "include_source_ids": {
+                        "type": "array",
+                        "items": {
+                          "type": "integer"
+                        }
+                      },
+                      "exclude_source_ids": {
+                        "type": "array",
+                        "items": {
+                          "type": "integer"
                         }
                       },
                       "require_all_tags": {
@@ -1170,6 +1184,20 @@
                       ]
                     }
                   },
+                  "include_source_ids": {
+                    "type": "array",
+                    "items": {
+                      "minimum": 1,
+                      "type": "integer"
+                    }
+                  },
+                  "exclude_source_ids": {
+                    "type": "array",
+                    "items": {
+                      "minimum": 1,
+                      "type": "integer"
+                    }
+                  },
                   "require_all_tags": {
                     "type": "array",
                     "items": {
@@ -1356,6 +1384,8 @@
                     "slug",
                     "name",
                     "allowed_types",
+                    "include_source_ids",
+                    "exclude_source_ids",
                     "require_all_tags",
                     "require_any_tags",
                     "exclude_tags",
@@ -1437,6 +1467,18 @@
                             ]
                           }
                         ]
+                      }
+                    },
+                    "include_source_ids": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer"
+                      }
+                    },
+                    "exclude_source_ids": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer"
                       }
                     },
                     "require_all_tags": {
@@ -1715,6 +1757,20 @@
                       ]
                     }
                   },
+                  "include_source_ids": {
+                    "type": "array",
+                    "items": {
+                      "minimum": 1,
+                      "type": "integer"
+                    }
+                  },
+                  "exclude_source_ids": {
+                    "type": "array",
+                    "items": {
+                      "minimum": 1,
+                      "type": "integer"
+                    }
+                  },
                   "require_all_tags": {
                     "type": "array",
                     "items": {
@@ -1911,6 +1967,8 @@
                     "slug",
                     "name",
                     "allowed_types",
+                    "include_source_ids",
+                    "exclude_source_ids",
                     "require_all_tags",
                     "require_any_tags",
                     "exclude_tags",
@@ -1992,6 +2050,18 @@
                             ]
                           }
                         ]
+                      }
+                    },
+                    "include_source_ids": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer"
+                      }
+                    },
+                    "exclude_source_ids": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer"
                       }
                     },
                     "require_all_tags": {
@@ -2422,6 +2492,7 @@
                         "required": [
                           "id",
                           "source_id",
+                          "sources",
                           "url",
                           "entity_type",
                           "title",
@@ -2467,6 +2538,24 @@
                                 "type": "null"
                               }
                             ]
+                          },
+                          "sources": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "required": [
+                                "id",
+                                "name"
+                              ],
+                              "properties": {
+                                "id": {
+                                  "type": "number"
+                                },
+                                "name": {
+                                  "type": "string"
+                                }
+                              }
+                            }
                           },
                           "url": {
                             "type": "string"
@@ -2748,6 +2837,7 @@
                               "z_pos",
                               "z_pos_combined",
                               "z_neg",
+                              "z_source",
                               "z_age",
                               "z_jitter"
                             ],
@@ -2762,6 +2852,9 @@
                                 "type": "number"
                               },
                               "z_neg": {
+                                "type": "number"
+                              },
+                              "z_source": {
                                 "type": "number"
                               },
                               "z_age": {
@@ -2845,6 +2938,7 @@
                       "required": [
                         "total_live",
                         "after_types",
+                        "after_sources",
                         "after_tags",
                         "after_keywords",
                         "after_geography",
@@ -2858,6 +2952,9 @@
                           "type": "number"
                         },
                         "after_types": {
+                          "type": "number"
+                        },
+                        "after_sources": {
                           "type": "number"
                         },
                         "after_tags": {
@@ -4519,6 +4616,8 @@
                       "consecutive_failures",
                       "empty_polls",
                       "poll_interval_mins",
+                      "extraction_mode",
+                      "default_entity_type",
                       "last_polled_at",
                       "created_at"
                     ],
@@ -4664,6 +4763,50 @@
                           }
                         ]
                       },
+                      "extraction_mode": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "enum": [
+                              "llm_extract"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "fast_rss"
+                            ]
+                          }
+                        ]
+                      },
+                      "default_entity_type": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "enum": [
+                              "article"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "media"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "discussion"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "listing"
+                            ]
+                          }
+                        ]
+                      },
                       "last_polled_at": {
                         "anyOf": [
                           {
@@ -4796,6 +4939,50 @@
                         "type": "null"
                       }
                     ]
+                  },
+                  "extraction_mode": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": [
+                          "llm_extract"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "fast_rss"
+                        ]
+                      }
+                    ]
+                  },
+                  "default_entity_type": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": [
+                          "article"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "media"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "discussion"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "listing"
+                        ]
+                      }
+                    ]
                   }
                 }
               }
@@ -4826,6 +5013,8 @@
                     "consecutive_failures",
                     "empty_polls",
                     "poll_interval_mins",
+                    "extraction_mode",
+                    "default_entity_type",
                     "last_polled_at",
                     "created_at"
                   ],
@@ -4968,6 +5157,50 @@
                         },
                         {
                           "type": "null"
+                        }
+                      ]
+                    },
+                    "extraction_mode": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "llm_extract"
+                          ]
+                        },
+                        {
+                          "type": "string",
+                          "enum": [
+                            "fast_rss"
+                          ]
+                        }
+                      ]
+                    },
+                    "default_entity_type": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "article"
+                          ]
+                        },
+                        {
+                          "type": "string",
+                          "enum": [
+                            "media"
+                          ]
+                        },
+                        {
+                          "type": "string",
+                          "enum": [
+                            "discussion"
+                          ]
+                        },
+                        {
+                          "type": "string",
+                          "enum": [
+                            "listing"
+                          ]
                         }
                       ]
                     },
@@ -5216,6 +5449,50 @@
                   },
                   "is_verified_hub": {
                     "type": "boolean"
+                  },
+                  "extraction_mode": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": [
+                          "llm_extract"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "fast_rss"
+                        ]
+                      }
+                    ]
+                  },
+                  "default_entity_type": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": [
+                          "article"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "media"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "discussion"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "listing"
+                        ]
+                      }
+                    ]
                   }
                 }
               }
@@ -5257,6 +5534,8 @@
                     "consecutive_failures",
                     "empty_polls",
                     "poll_interval_mins",
+                    "extraction_mode",
+                    "default_entity_type",
                     "last_polled_at",
                     "created_at"
                   ],
@@ -5402,6 +5681,50 @@
                         }
                       ]
                     },
+                    "extraction_mode": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "llm_extract"
+                          ]
+                        },
+                        {
+                          "type": "string",
+                          "enum": [
+                            "fast_rss"
+                          ]
+                        }
+                      ]
+                    },
+                    "default_entity_type": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "article"
+                          ]
+                        },
+                        {
+                          "type": "string",
+                          "enum": [
+                            "media"
+                          ]
+                        },
+                        {
+                          "type": "string",
+                          "enum": [
+                            "discussion"
+                          ]
+                        },
+                        {
+                          "type": "string",
+                          "enum": [
+                            "listing"
+                          ]
+                        }
+                      ]
+                    },
                     "last_polled_at": {
                       "anyOf": [
                         {
@@ -5544,6 +5867,7 @@
                         "required": [
                           "job_id",
                           "type",
+                          "lane",
                           "label",
                           "current_step",
                           "target_url",
@@ -5606,6 +5930,22 @@
                                 "type": "string",
                                 "enum": [
                                   "gc"
+                                ]
+                              }
+                            ]
+                          },
+                          "lane": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "io"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "gpu"
                                 ]
                               }
                             ]
@@ -5687,6 +6027,7 @@
                         "required": [
                           "job_id",
                           "type",
+                          "lane",
                           "label",
                           "current_step",
                           "target_url",
@@ -5749,6 +6090,22 @@
                                 "type": "string",
                                 "enum": [
                                   "gc"
+                                ]
+                              }
+                            ]
+                          },
+                          "lane": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "io"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "gpu"
                                 ]
                               }
                             ]
@@ -5830,6 +6187,7 @@
                         "required": [
                           "job_id",
                           "type",
+                          "lane",
                           "label",
                           "last_step",
                           "target_url",
@@ -5894,6 +6252,22 @@
                                 "type": "string",
                                 "enum": [
                                   "gc"
+                                ]
+                              }
+                            ]
+                          },
+                          "lane": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "io"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "gpu"
                                 ]
                               }
                             ]

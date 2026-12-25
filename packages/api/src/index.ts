@@ -38,6 +38,16 @@ async function main(): Promise<void> {
     });
 
   if (config.enableWorkers) {
+    void app.pipeline
+      .recoverOrphanedJobs()
+      .then(({ requeued, failed }) => {
+        if (requeued > 0 || failed > 0) {
+          app.log.info({ requeued, failed }, 'Recovered orphaned background_jobs on startup');
+        }
+      })
+      .catch((err) => {
+        app.log.warn({ err }, 'Startup background_jobs crash recovery skipped');
+      });
     app.scheduler.start();
   }
 

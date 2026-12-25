@@ -61,6 +61,10 @@
   let srcName = $state('');
   let srcUrl = $state('');
   let srcType = $state<NonNullable<CreateSourceBody['source_type']>>('auto');
+  let srcExtractionMode =
+    $state<NonNullable<CreateSourceBody['extraction_mode']>>('llm_extract');
+  let srcDefaultEntityType =
+    $state<NonNullable<CreateSourceBody['default_entity_type']>>('article');
   let srcRegion = $state('');
   let srcIntervalSelect = $state<string>('global');
   let srcIntervalCustom = $state<string | number | null>(null);
@@ -136,10 +140,17 @@
         region_hint: safeTrim(srcRegion) || null,
         auto_tags: srcAutoTags,
         poll_interval_mins: pollInterval,
+        extraction_mode: srcType === 'auto' || srcType === 'rss' ? srcExtractionMode : 'llm_extract',
+        default_entity_type:
+          (srcType === 'auto' || srcType === 'rss') && srcExtractionMode === 'fast_rss'
+            ? srcDefaultEntityType
+            : 'article',
       });
       srcName = '';
       srcUrl = '';
       srcType = 'auto';
+      srcExtractionMode = 'llm_extract';
+      srcDefaultEntityType = 'article';
       srcRegion = '';
       srcIntervalSelect = 'global';
       srcIntervalCustom = null;
@@ -219,6 +230,24 @@
       status,
       reject_reason: status === 'rejected' ? 'Manually tombstoned via UI' : null,
     });
+    await onSourcesChanged?.();
+  }
+
+  async function handleRowExtractionMode(
+    src: SourceItem,
+    mode: SourceItem['extraction_mode']
+  ) {
+    onError(null);
+    await client.patchSource(src.id, { extraction_mode: mode });
+    await onSourcesChanged?.();
+  }
+
+  async function handleRowDefaultEntityType(
+    src: SourceItem,
+    entityType: SourceItem['default_entity_type']
+  ) {
+    onError(null);
+    await client.patchSource(src.id, { default_entity_type: entityType });
     await onSourcesChanged?.();
   }
 
@@ -388,6 +417,26 @@
         {addingSource ? 'Detecting…' : '+ Add Source'}
       </button>
     </div>
+
+    {#if srcType === 'auto' || srcType === 'rss'}
+      <div class="rss-tier-row">
+        <span class="sub">RSS Extraction Tier:</span>
+        <select aria-label="RSS Extraction Tier" bind:value={srcExtractionMode}>
+          <option value="llm_extract">Full AI Extraction (Events, Venues &amp; Tags — Default)</option>
+          <option value="fast_rss">Fast-Track Embed-Only (Blogs, News &amp; Memes — ~100x faster)</option>
+        </select>
+        {#if srcExtractionMode === 'fast_rss'}
+          <span class="sub">Default Post Type:</span>
+          <select aria-label="Fast-Track default post type" bind:value={srcDefaultEntityType}>
+            <option value="article">article (Blogs &amp; News)</option>
+            <option value="media">media (Images &amp; Memes)</option>
+            <option value="discussion">discussion (Forum Threads)</option>
+            <option value="listing">listing (Marketplace Deals)</option>
+          </select>
+        {/if}
+      </div>
+    {/if}
+
     {#if tags.length > 0}
       <TagMultiSelect
         label="Auto-apply Tags to Ingested Posts"
@@ -422,6 +471,9 @@
           <div class="src-title-line">
             <span class="pill pill-type">{s.source_type}</span>
             <span class="pill status-{s.status}">{s.status}</span>
+            {#if s.source_type === 'rss' && s.extraction_mode === 'fast_rss'}
+              <span class="pill">⚡ Fast-Track ({s.default_entity_type})</span>
+            {/if}
             {#if s.is_verified_hub}<span class="pill">✓ Verified Hub</span>{/if}
             <strong>{s.name}</strong>
             {#each s.auto_tags ?? [] as at}
@@ -437,6 +489,39 @@
         </div>
 
         <div class="src-actions">
+          {#if s.status !== 'rejected' && s.source_type === 'rss'}
+            <select
+              class="row-rate-select"
+              aria-label={`RSS extraction mode for ${s.name}`}
+              value={s.extraction_mode}
+              onchange={(e) =>
+                handleRowExtractionMode(
+                  s,
+                  (e.currentTarget as HTMLSelectElement).value as SourceItem['extraction_mode']
+                )}
+            >
+              <option value="llm_extract">Full AI (Events/Tags)</option>
+              <option value="fast_rss">⚡ Fast-Track (Embed-Only)</option>
+            </select>
+            {#if s.extraction_mode === 'fast_rss'}
+              <select
+                class="row-rate-select"
+                aria-label={`Default post type for ${s.name}`}
+                value={s.default_entity_type}
+                onchange={(e) =>
+                  handleRowDefaultEntityType(
+                    s,
+                    (e.currentTarget as HTMLSelectElement).value as SourceItem['default_entity_type']
+                  )}
+              >
+                <option value="article">article</option>
+                <option value="media">media</option>
+                <option value="discussion">discussion</option>
+                <option value="listing">listing</option>
+              </select>
+            {/if}
+          {/if}
+
           {#if s.status !== 'rejected' && s.source_type !== 'rss'}
             <select
               class="row-rate-select"
@@ -582,7 +667,8 @@
   .job-btns,
   .filter-tabs,
   .src-actions,
-  .src-title-line {
+  .src-title-line,
+  .rss-tier-row {
     display: flex;
     flex-wrap: wrap;
     gap: 0.45rem;

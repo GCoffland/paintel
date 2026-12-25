@@ -5,20 +5,22 @@ export interface FeedRowForQuery {
   slug: string;
   name: string;
   allowed_types: EntityType[];
+  include_source_ids?: number[];
+  exclude_source_ids?: number[];
   require_all_tags: string[];
   require_any_tags: string[];
   exclude_tags: string[];
   require_any_keywords: string[];
   require_all_keywords: string[];
   exclude_keywords: string[];
-  center_wkt: string | null; // e.g. 'POINT(-122.6765 45.5231)' or EWKT
+  center_wkt: string | null;
   radius_miles: number | null;
   include_remote: boolean;
   max_price: number | null;
   allow_unpriced: boolean;
   only_free: boolean;
   max_age_days: number | null;
-  seed_embedding_literal: string | null; // '[0.01,...]'
+  seed_embedding_literal: string | null;
   custom_rules: CustomRule[];
   push_notify: boolean;
   push_min_prob: number;
@@ -106,6 +108,7 @@ interface FilterFragments {
   cteSql: string;
   liveAndInteractionPred: string;
   typesPred: string;
+  sourcesPred: string;
   tagsPred: string;
   keywordsPred: string;
   geoPred: string;
@@ -125,10 +128,33 @@ function buildHardFilterFragments(
   // 1. Live & Interaction Guard
   const liveAndInteractionPred = `(i.expires_at IS NULL OR i.expires_at > ${asOfParam}::timestamptz) AND NOT COALESCE(fi.is_dismissed, FALSE) AND COALESCE(fi.reaction, '') NOT IN ('dislike', 'veto')`;
 
-  // 2. Types & Boolean Tags
+  // 2. Types
   const allowedParam = addParam(feed.allowed_types);
   const typesPred = `i.entity_type = ANY(${allowedParam}::text[])`;
 
+  // 2b. Per-Feed Multi-Source Provenance Filters (item_sources + items.source_id fallback)
+  const includeSourceIds = Array.isArray(feed.include_source_ids)
+    ? feed.include_source_ids.filter((n) => Number.isInteger(n) && n > 0)
+    : [];
+  const excludeSourceIds = Array.isArray(feed.exclude_source_ids)
+    ? feed.exclude_source_ids.filter((n) => Number.isInteger(n) && n > 0)
+    : [];
+  const sourceClauses: string[] = [];
+  if (includeSourceIds.length > 0) {
+    const incParam = addParam(includeSourceIds);
+    sourceClauses.push(
+      `(i.source_id = ANY(${incParam}::int[]) OR EXISTS (SELECT 1 FROM item_sources isrc WHERE isrc.item_id = i.id AND isrc.source_id = ANY(${incParam}::int[])))`
+    );
+  }
+  if (excludeSourceIds.length > 0) {
+    const excParam = addParam(excludeSourceIds);
+    sourceClauses.push(
+      `(NOT (COALESCE(i.source_id, -1) = ANY(${excParam}::int[])) AND NOT EXISTS (SELECT 1 FROM item_sources isrc WHERE isrc.item_id = i.id AND isrc.source_id = ANY(${excParam}::int[])))`
+    );
+  }
+  const sourcesPred = sourceClauses.length > 0 ? sourceClauses.join(' AND ') : 'TRUE';
+
+  // 3. Boolean Tags
   const tagClauses: string[] = [];
   if (feed.require_all_tags.length > 0) {
     tagClauses.push(`i.tags @> ${addParam(feed.require_all_tags)}::text[]`);
@@ -141,7 +167,7 @@ function buildHardFilterFragments(
   }
   const tagsPred = tagClauses.length > 0 ? tagClauses.join(' AND ') : 'TRUE';
 
-  // 3. GIN Keywords (positive + negative MATERIALIZED CTE)
+  // 4. GIN Keywords (positive + negative MATERIALIZED CTE)
   const anyTsExpr = buildTsQueryGroupSql(feed.require_any_keywords, '||', addParam);
   const allTsExpr = buildTsQueryGroupSql(feed.require_all_keywords, '&&', addParam);
   let posTsExpr: string | null = null;
@@ -171,7 +197,7 @@ function buildHardFilterFragments(
   }
   const keywordsPred = kwClauses.length > 0 ? kwClauses.join(' AND ') : 'TRUE';
 
-  // 4. Geography
+  // 5. Geography
   let geoPred = 'TRUE';
   if (feed.center_wkt && feed.radius_miles !== null && feed.radius_miles > 0) {
     const centerParam = addParam(feed.center_wkt);
@@ -182,7 +208,7 @@ function buildHardFilterFragments(
     geoPred = `NOT i.is_remote`;
   }
 
-  // 5. Price
+  // 6. Price
   let pricePred = 'TRUE';
   if (feed.only_free) {
     pricePred = `(i.is_free OR i.price = 0 OR i.entity_type NOT IN ('event', 'listing'))`;
@@ -192,7 +218,7 @@ function buildHardFilterFragments(
     pricePred = `(i.is_free OR (i.price IS NOT NULL AND (${maxPriceParam}::numeric IS NULL OR i.price <= ${maxPriceParam}::numeric)) OR (i.price IS NULL AND (${allowUnpricedParam}::boolean OR i.entity_type NOT IN ('event', 'listing'))))`;
   }
 
-  // 6. Temporal (Stream & Alerts — only allocate maxAgeParam when predicate is emitted!)
+  // 7. Temporal (Stream & Alerts — only allocate maxAgeParam when predicate is emitted!)
   let temporalStreamPred = 'TRUE';
   if (options?.includeTemporalStream !== false) {
     const maxAgeParam = addParam(feed.max_age_days);
@@ -207,7 +233,7 @@ function buildHardFilterFragments(
   END`;
   }
 
-  // 7. Custom Rules LATERAL join
+  // 8. Custom Rules LATERAL join
   const rulesJsonParam = addParam(JSON.stringify(feed.custom_rules ?? []));
   const customRulesJoinSql = `CROSS JOIN LATERAL (
     SELECT
@@ -231,6 +257,7 @@ function buildHardFilterFragments(
     cteSql,
     liveAndInteractionPred,
     typesPred,
+    sourcesPred,
     tagsPred,
     keywordsPred,
     geoPred,
@@ -348,14 +375,46 @@ export function compileFeedStreamSql(input: CompileFeedStreamInput): CompiledSql
     streamInteractionPred = frags.liveAndInteractionPred;
   }
 
-  const sql = `${frags.cteSql ? frags.cteSql + '\n' : ''}SELECT *
+  const ctePrefix = frags.cteSql ? `${frags.cteSql},\n` : 'WITH ';
+  const sourceAffinityCte = `${ctePrefix}source_affinity AS (
+  SELECT
+    link.source_id,
+    LEAST(0.75::float8, GREATEST(-1.25::float8,
+      0.35::float8 * LN(
+        (SUM(CASE fi_s.reaction
+          WHEN 'love' THEN 1.5::float8
+          WHEN 'like' THEN 1.0::float8
+          WHEN 'nudge' THEN 0.5::float8
+          ELSE 0.0::float8
+        END) + 2.0::float8)
+        /
+        (SUM(CASE fi_s.reaction
+          WHEN 'veto' THEN 2.0::float8
+          WHEN 'dislike' THEN 1.0::float8
+          ELSE 0.0::float8
+        END) + 2.0::float8)
+      )
+    )) AS z_src
+  FROM feed_interactions fi_s
+  JOIN (
+    SELECT item_id, source_id FROM item_sources
+    UNION
+    SELECT id AS item_id, source_id FROM items WHERE source_id IS NOT NULL
+  ) link ON link.item_id = fi_s.item_id
+  WHERE fi_s.feed_id = ${feedIdParam}::int
+    AND fi_s.reaction IS NOT NULL
+  GROUP BY link.source_id
+)`;
+
+  const sql = `${sourceAffinityCte}
+SELECT *
 FROM (
   SELECT
     base.*,
     CASE WHEN base.z_base >= 0.0 THEN base.z_base + base.z_pos ELSE base.z_base * exp(-base.z_pos) + base.z_pos END AS z_pos_combined,
     1.0 / (1.0 + exp(-GREATEST(-30.0, LEAST(30.0,
       (CASE WHEN base.z_base >= 0.0 THEN base.z_base + base.z_pos ELSE base.z_base * exp(-base.z_pos) + base.z_pos END)
-      - base.z_neg - base.z_age + base.z_jitter
+      + base.z_source - base.z_neg - base.z_age + base.z_jitter
     )))) AS probability
   FROM (
     SELECT
@@ -394,18 +453,37 @@ FROM (
       b.folder AS bookmark_folder,
       b.note AS bookmark_note,
       cr.is_verifying,
+      src_agg.item_sources_json,
       (${distanceMilesExpr}) AS distance_miles,
       (${zBaseExpr}) AS z_base,
       (${zPosExpr}) AS z_pos,
       (${zNegExpr}) AS z_neg,
+      COALESCE(src_agg.z_source, 0.0::float8) AS z_source,
       (${zAgeExpr}) AS z_age,
       (${zJitterExpr}) AS z_jitter
     FROM items i
     LEFT JOIN feed_interactions fi ON fi.feed_id = ${feedIdParam}::int AND fi.item_id = i.id
     LEFT JOIN bookmarks b ON b.item_id = i.id
+    LEFT JOIN LATERAL (
+      SELECT
+        COALESCE(MAX(sa.z_src), 0.0::float8) AS z_source,
+        COALESCE(
+          jsonb_agg(jsonb_build_object('id', s_meta.id, 'name', s_meta.name) ORDER BY s_meta.id ASC)
+            FILTER (WHERE s_meta.id IS NOT NULL),
+          '[]'::jsonb
+        ) AS item_sources_json
+      FROM (
+        SELECT isrc.source_id FROM item_sources isrc WHERE isrc.item_id = i.id
+        UNION
+        SELECT i.source_id WHERE i.source_id IS NOT NULL
+      ) linked_s
+      LEFT JOIN source_affinity sa ON sa.source_id = linked_s.source_id
+      LEFT JOIN sources s_meta ON s_meta.id = linked_s.source_id
+    ) src_agg ON TRUE
     ${frags.customRulesJoinSql}
     WHERE ${streamInteractionPred}
       AND ${frags.typesPred}
+      AND ${frags.sourcesPred}
       AND ${frags.tagsPred}
       AND ${frags.keywordsPred}
       AND ${frags.geoPred}
@@ -485,6 +563,7 @@ LEFT JOIN bookmarks b ON b.item_id = i.id
 ${frags.customRulesJoinSql}
 WHERE ${frags.liveAndInteractionPred}
   AND ${frags.typesPred}
+  AND ${frags.sourcesPred}
   AND ${frags.tagsPred}
   AND ${frags.keywordsPred}
   AND ${frags.geoPred}
@@ -514,7 +593,8 @@ export function compileFilterFunnelSql(input: {
 
   const c1 = `(${frags.liveAndInteractionPred})`;
   const c2 = `(${c1} AND ${frags.typesPred})`;
-  const c3 = `(${c2} AND ${frags.tagsPred})`;
+  const c2b = `(${c2} AND ${frags.sourcesPred})`;
+  const c3 = `(${c2b} AND ${frags.tagsPred})`;
   const c4 = `(${c3} AND ${frags.keywordsPred})`;
   const c5 = `(${c4} AND ${frags.geoPred})`;
   const c6 = `(${c5} AND ${frags.pricePred})`;
@@ -524,6 +604,7 @@ export function compileFilterFunnelSql(input: {
   const sql = `${frags.cteSql ? frags.cteSql + '\n' : ''}SELECT
   COUNT(*) FILTER (WHERE ${c1})::int AS total_live,
   COUNT(*) FILTER (WHERE ${c2})::int AS after_types,
+  COUNT(*) FILTER (WHERE ${c2b})::int AS after_sources,
   COUNT(*) FILTER (WHERE ${c3})::int AS after_tags,
   COUNT(*) FILTER (WHERE ${c4})::int AS after_keywords,
   COUNT(*) FILTER (WHERE ${c5})::int AS after_geography,
@@ -567,6 +648,7 @@ WHERE (i.expires_at IS NULL OR i.expires_at > ${asOfParam}::timestamptz)
     OR fi.reaction IN ('love', 'like', 'nudge')
   )
   AND ${frags.typesPred}
+  AND ${frags.sourcesPred}
   AND ${frags.tagsPred}
   AND ${frags.keywordsPred}
   AND ${frags.geoPred}

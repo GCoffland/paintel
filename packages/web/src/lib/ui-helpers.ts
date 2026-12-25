@@ -2,6 +2,7 @@ import type {
   CalendarOccurrence,
   Feed,
   FeedItemCard,
+  SourceItem,
   TagItem,
   UpsertFeedBody,
 } from './api/client.js';
@@ -116,6 +117,8 @@ export interface FeedBuilderFormInput {
   name: unknown;
   slug?: unknown;
   allowedTypes?: Feed['allowed_types'] | null;
+  includeSourceIds?: readonly number[] | null;
+  excludeSourceIds?: readonly number[] | null;
   seedTopicsText?: unknown;
   requireAllTags?: readonly string[] | null;
   requireAnyTags?: readonly string[] | null;
@@ -142,6 +145,8 @@ export interface FeedBuilderFormInput {
 export interface AdvancedFiltersCheckInput {
   isCreateMode?: boolean;
   slug?: unknown;
+  includeSourceIds?: readonly number[] | null;
+  excludeSourceIds?: readonly number[] | null;
   requireAnyTags?: readonly string[] | null;
   requireAllTags?: readonly string[] | null;
   requireAnyKwText?: unknown;
@@ -156,6 +161,13 @@ export interface AdvancedFiltersCheckInput {
   customRules?: ReadonlyArray<{ prompt: unknown; mode?: 'strict' | 'permissive' }> | null;
 }
 
+function cleanSourceIdList(arr: readonly number[] | null | undefined): number[] {
+  if (!Array.isArray(arr)) return [];
+  return Array.from(
+    new Set(arr.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n > 0))
+  );
+}
+
 export function countActiveAdvancedFilters(input: AdvancedFiltersCheckInput): {
   count: number;
   summaries: string[];
@@ -164,6 +176,18 @@ export function countActiveAdvancedFilters(input: AdvancedFiltersCheckInput): {
 
   if (input.isCreateMode && safeTrim(input.slug)) {
     summaries.push('Custom URL slug');
+  }
+  const incSources = cleanSourceIdList(input.includeSourceIds);
+  if (incSources.length > 0) {
+    summaries.push(
+      `Only ${incSources.length} ${incSources.length === 1 ? 'source' : 'sources'}`
+    );
+  }
+  const excSources = cleanSourceIdList(input.excludeSourceIds);
+  if (excSources.length > 0) {
+    summaries.push(
+      `Hide ${excSources.length} ${excSources.length === 1 ? 'source' : 'sources'}`
+    );
   }
   const anyTagsLen = Array.isArray(input.requireAnyTags)
     ? input.requireAnyTags.filter((t) => safeTrim(t).length > 0).length
@@ -275,6 +299,8 @@ export function buildUpsertFeedPayload(input: FeedBuilderFormInput): UpsertFeedB
     ...(trimmedSlug ? { slug: trimmedSlug } : {}),
     name: safeTrim(input.name),
     allowed_types: allowedTypes,
+    include_source_ids: cleanSourceIdList(input.includeSourceIds),
+    exclude_source_ids: cleanSourceIdList(input.excludeSourceIds),
     seed_topics: splitCsvSafe(input.seedTopicsText),
     require_all_tags: cleanTagList(input.requireAllTags),
     require_any_tags: cleanTagList(input.requireAnyTags),
@@ -296,6 +322,30 @@ export function buildUpsertFeedPayload(input: FeedBuilderFormInput): UpsertFeedB
     push_notify: Boolean(input.pushNotify ?? false),
     push_min_prob: pushMinProb,
   };
+}
+
+export function filterAvailableSources<
+  T extends Pick<SourceItem, 'id' | 'name' | 'url' | 'status'>,
+>(sources: readonly T[], selectedIds: readonly number[], rawQuery: unknown): T[] {
+  const selectedSet = new Set(selectedIds);
+  const eligible = sources.filter((s) => s.status !== 'rejected' && !selectedSet.has(s.id));
+  const q = safeTrim(rawQuery).toLowerCase();
+  if (!q) return eligible;
+
+  const scored: Array<{ src: T; rank: number }> = [];
+  for (const src of eligible) {
+    const name = safeTrim(src.name).toLowerCase();
+    const url = safeTrim(src.url).toLowerCase();
+    if (name.startsWith(q)) {
+      scored.push({ src, rank: 0 });
+    } else if (name.includes(q)) {
+      scored.push({ src, rank: 1 });
+    } else if (url.includes(q)) {
+      scored.push({ src, rank: 2 });
+    }
+  }
+  scored.sort((a, b) => a.rank - b.rank || a.src.name.localeCompare(b.src.name));
+  return scored.map((s) => s.src);
 }
 
 export function filterAvailableTags<T extends Pick<TagItem, 'slug' | 'name' | 'definition'>>(

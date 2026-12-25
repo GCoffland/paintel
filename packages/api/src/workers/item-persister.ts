@@ -181,6 +181,7 @@ export async function processCandidateItems(
       if (verdict === 'alias') {
         await deps.repos.items.touchSeenUrl(cand.urlHash);
         await deps.repos.items.touchItemLease(Number(row.item_id));
+        await deps.repos.items.upsertItemSource(Number(row.item_id), source.id);
         continue;
       }
 
@@ -197,6 +198,7 @@ export async function processCandidateItems(
       ) {
         await deps.repos.items.touchSeenUrl(cand.urlHash);
         await deps.repos.items.touchItemLastSeen(Number(row.item_id));
+        await deps.repos.items.upsertItemSource(Number(row.item_id), source.id);
         continue;
       }
     }
@@ -338,13 +340,15 @@ export async function processCandidateItems(
               canonicalItemId: dupMedia.id,
               rssFingerprint: cand.rssFingerprint ?? null,
             });
+            await deps.repos.items.upsertItemSource(dupMedia.id, source.id);
             continue;
           }
         }
 
         if (
-          (workingItem.entity_type === 'media' && !workingItem.attributes.vibe) ||
-          (workingItem.entity_type === 'event' && !workingItem.starts_at)
+          !cand.isFastRss &&
+          ((workingItem.entity_type === 'media' && !workingItem.attributes.vibe) ||
+            (workingItem.entity_type === 'event' && !workingItem.starts_at))
         ) {
           ctx?.update({
             current_step: `Running vision OCR with ${deps.config.ollamaChatModel} on ${workingItem.image_url}`,
@@ -377,7 +381,7 @@ export async function processCandidateItems(
       }
     }
 
-    const merged = existingItem ? atomicRatchetMerge(existingItem, workingItem) : workingItem;
+    let merged = existingItem ? atomicRatchetMerge(existingItem, workingItem) : workingItem;
 
     if (existingItem && merged.content_hash === existingItem.content_hash) {
       await deps.pool.query(
@@ -399,6 +403,7 @@ export async function processCandidateItems(
          WHERE url_hash = $1::text`,
         [cand.urlHash, cand.rssFingerprint ?? null]
       );
+      await deps.repos.items.upsertItemSource(Number(row!.item_id), source.id);
       continue;
     }
 
@@ -449,6 +454,20 @@ export async function processCandidateItems(
         items_out: 0,
         message: `Item embed deferred to hourly self-healer: ${(err as Error).message}`,
       });
+    }
+
+    if (cand.isFastRss && embeddingLiteral) {
+      const matchedCosineTags = await deps.repos.tags.matchTagsByCosine(embeddingLiteral, 0.62);
+      if (matchedCosineTags.length > 0) {
+        const unionTags = Array.from(new Set([...merged.tags, ...matchedCosineTags])).sort();
+        if (unionTags.length !== merged.tags.length) {
+          merged = {
+            ...merged,
+            tags: unionTags,
+          };
+          merged.content_hash = computeItemContentHash(merged);
+        }
+      }
     }
 
     if (
@@ -560,6 +579,7 @@ export async function processCandidateItems(
           canonicalItemId: Number(canonRow.id),
           rssFingerprint: cand.rssFingerprint ?? null,
         });
+        await deps.repos.items.upsertItemSource(Number(canonRow.id), source.id);
         continue;
       }
     }
@@ -574,6 +594,11 @@ export async function processCandidateItems(
       rrule_until: merged.rrule_until,
       is_cancelled: merged.attributes.status === 'cancelled',
     });
+
+    const systemMeta: Record<string, unknown> = {};
+    if (cand.rssFingerprint) {
+      systemMeta.rss_fingerprint = cand.rssFingerprint;
+    }
 
     const savedId = await deps.repos.items.upsertItem({
       sourceId: source.id,
@@ -600,6 +625,7 @@ export async function processCandidateItems(
       isFree: merged.is_free,
       tags: merged.tags,
       attributes: merged.attributes,
+      systemMeta,
       rawText: merged.raw_text ?? null,
       isLeafEnriched: merged.is_leaf_enriched,
       contentHash: merged.content_hash ?? computeItemContentHash(merged),

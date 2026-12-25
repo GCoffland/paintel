@@ -100,4 +100,24 @@ export class TagsRepository {
       client.release();
     }
   }
+
+  async matchTagsByCosine(
+    embeddingLiteral: string,
+    minCosineSimilarity = 0.62
+  ): Promise<string[]> {
+    try {
+      const res = await this.pool.query<{ slug: string }>(
+        `SELECT slug
+         FROM tags
+         WHERE tag_embedding IS NOT NULL
+           AND (1.0 - (tag_embedding <=> $1::halfvec(1024))) >= $2::float8
+         ORDER BY (tag_embedding <=> $1::halfvec(1024)) ASC
+         LIMIT 6`,
+        [embeddingLiteral, minCosineSimilarity]
+      );
+      return res.rows.map((r) => String(r.slug));
+    } catch {
+      return [];
+    }
+  }
 }

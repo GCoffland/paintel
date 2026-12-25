@@ -1,4 +1,8 @@
-import { normalizeIanaTimezone } from '@paintel/shared';
+import {
+  normalizeIanaTimezone,
+  type SourceDefaultEntityType,
+  type SourceExtractionMode,
+} from '@paintel/shared';
 import type { DbPoolLike } from '../pool.js';
 
 export interface SourceRow {
@@ -19,6 +23,8 @@ export interface SourceRow {
   first_failing_at?: string | null;
   empty_polls: number;
   poll_interval_mins: number | null;
+  extraction_mode?: SourceExtractionMode;
+  default_entity_type?: SourceDefaultEntityType;
   reject_reason?: string | null;
   last_polled_at?: string | null;
   created_at?: string;
@@ -30,14 +36,19 @@ export function mapSourceApiRow(r: Record<string, any>) {
     name: String(r.name),
     url: String(r.url),
     source_type: r.source_type as 'scrape' | 'rss' | 'ical',
-    miniflux_feed_id: r.miniflux_feed_id !== null && r.miniflux_feed_id !== undefined ? Number(r.miniflux_feed_id) : null,
+    miniflux_feed_id:
+      r.miniflux_feed_id !== null && r.miniflux_feed_id !== undefined
+        ? Number(r.miniflux_feed_id)
+        : null,
     status: r.status as 'active' | 'paused' | 'rejected',
     is_verified_hub: Boolean(r.is_verified_hub),
     auto_tags: r.auto_tags ?? [],
     timezone_hint: String(r.timezone_hint || 'America/Los_Angeles'),
     region_hint: r.region_hint ?? null,
-    default_lat: r.default_lat !== null && r.default_lat !== undefined ? Number(r.default_lat) : null,
-    default_lng: r.default_lng !== null && r.default_lng !== undefined ? Number(r.default_lng) : null,
+    default_lat:
+      r.default_lat !== null && r.default_lat !== undefined ? Number(r.default_lat) : null,
+    default_lng:
+      r.default_lng !== null && r.default_lng !== undefined ? Number(r.default_lng) : null,
     reject_reason: r.reject_reason ?? null,
     consecutive_failures: Number(r.consecutive_failures ?? 0),
     first_failing_at: r.first_failing_at ? new Date(r.first_failing_at).toISOString() : null,
@@ -46,6 +57,14 @@ export function mapSourceApiRow(r: Record<string, any>) {
       r.poll_interval_mins !== null && r.poll_interval_mins !== undefined
         ? Number(r.poll_interval_mins)
         : null,
+    extraction_mode: (r.extraction_mode === 'fast_rss'
+      ? 'fast_rss'
+      : 'llm_extract') as SourceExtractionMode,
+    default_entity_type: (['article', 'media', 'discussion', 'listing'].includes(
+      r.default_entity_type
+    )
+      ? r.default_entity_type
+      : 'article') as SourceDefaultEntityType,
     last_polled_at: r.last_polled_at ? new Date(r.last_polled_at).toISOString() : null,
     created_at: new Date(r.created_at ?? Date.now()).toISOString(),
   };
@@ -73,7 +92,8 @@ export class SourcesRepository {
          auto_tags, timezone_hint, region_hint,
          CASE WHEN default_coords IS NOT NULL THEN ST_Y(default_coords::geometry) ELSE NULL END AS default_lat,
          CASE WHEN default_coords IS NOT NULL THEN ST_X(default_coords::geometry) ELSE NULL END AS default_lng,
-         last_markdown_hash, consecutive_failures, first_failing_at, empty_polls, poll_interval_mins
+         last_markdown_hash, consecutive_failures, first_failing_at, empty_polls,
+         poll_interval_mins, extraction_mode, default_entity_type
        FROM sources
        WHERE id = $1::int`,
       [sourceId]
@@ -107,14 +127,20 @@ export class SourcesRepository {
     regionHint: string | null;
     defaultCoordsWkt: string | null;
     pollIntervalMins: number | null;
+    extractionMode?: SourceExtractionMode;
+    defaultEntityType?: SourceDefaultEntityType;
   }) {
+    const extractionMode: SourceExtractionMode = params.extractionMode ?? 'llm_extract';
+    const defaultEntityType: SourceDefaultEntityType = params.defaultEntityType ?? 'article';
     const res = await this.pool.query(
       `INSERT INTO sources (
          name, url, source_type, miniflux_feed_id, status, auto_tags,
-         timezone_hint, region_hint, default_coords, poll_interval_mins
+         timezone_hint, region_hint, default_coords, poll_interval_mins,
+         extraction_mode, default_entity_type
        ) VALUES (
          $1::text, $2::text, $3::text, $4::bigint, 'active', $5::text[],
-         $6::text, $7::text, CASE WHEN $8::text IS NOT NULL THEN ST_GeogFromText($8::text)::geography ELSE NULL::geography END, $9::int
+         $6::text, $7::text, CASE WHEN $8::text IS NOT NULL THEN ST_GeogFromText($8::text)::geography ELSE NULL::geography END, $9::int,
+         $10::text, $11::text
        )
        ON CONFLICT (url) DO UPDATE SET
          name = EXCLUDED.name,
@@ -125,6 +151,8 @@ export class SourcesRepository {
          region_hint = EXCLUDED.region_hint,
          default_coords = EXCLUDED.default_coords,
          poll_interval_mins = EXCLUDED.poll_interval_mins,
+         extraction_mode = EXCLUDED.extraction_mode,
+         default_entity_type = EXCLUDED.default_entity_type,
          status = 'active',
          reject_reason = NULL,
          consecutive_failures = 0,
@@ -142,6 +170,8 @@ export class SourcesRepository {
         params.regionHint,
         params.defaultCoordsWkt,
         params.pollIntervalMins,
+        extractionMode,
+        defaultEntityType,
       ]
     );
     return mapSourceApiRow(res.rows[0]);
@@ -161,6 +191,8 @@ export class SourcesRepository {
     hasPollInterval: boolean;
     pollIntervalMins: number | null;
     isVerifiedHub: boolean | null;
+    extractionMode?: SourceExtractionMode | null;
+    defaultEntityType?: SourceDefaultEntityType | null;
   }) {
     const res = await this.pool.query(
       `UPDATE sources SET
@@ -173,6 +205,8 @@ export class SourcesRepository {
          region_hint = CASE WHEN $9::boolean THEN $10::text ELSE region_hint END,
          poll_interval_mins = CASE WHEN $11::boolean THEN $12::int ELSE poll_interval_mins END,
          is_verified_hub = COALESCE($13::boolean, is_verified_hub),
+         extraction_mode = COALESCE($14::text, extraction_mode),
+         default_entity_type = COALESCE($15::text, default_entity_type),
          consecutive_failures = CASE WHEN $3::text = 'active' THEN 0 ELSE consecutive_failures END,
          first_failing_at = CASE WHEN $3::text = 'active' THEN NULL ELSE first_failing_at END
        WHERE id = $1::int
@@ -193,6 +227,8 @@ export class SourcesRepository {
         params.hasPollInterval,
         params.pollIntervalMins,
         params.isVerifiedHub,
+        params.extractionMode ?? null,
+        params.defaultEntityType ?? null,
       ]
     );
     return res.rows[0] ? mapSourceApiRow(res.rows[0]) : null;
@@ -209,7 +245,8 @@ export class SourcesRepository {
          auto_tags, timezone_hint, region_hint,
          CASE WHEN default_coords IS NOT NULL THEN ST_Y(default_coords::geometry) ELSE NULL END AS default_lat,
          CASE WHEN default_coords IS NOT NULL THEN ST_X(default_coords::geometry) ELSE NULL END AS default_lng,
-         last_markdown_hash, consecutive_failures, first_failing_at, empty_polls, poll_interval_mins
+         last_markdown_hash, consecutive_failures, first_failing_at, empty_polls,
+         poll_interval_mins, extraction_mode, default_entity_type
        FROM sources
        WHERE status = 'active'
          AND source_type IN ('scrape', 'ical')

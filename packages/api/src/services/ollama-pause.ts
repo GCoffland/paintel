@@ -23,8 +23,16 @@ export class OllamaPauseController {
   private pauseUntil: string | null = null;
   private expiryTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly waiters = new Set<() => void>();
+  private readonly stateListeners = new Set<(paused: boolean) => void>();
 
   constructor(private readonly pool?: DbPoolLike) {}
+
+  public onStateChange(listener: (paused: boolean) => void): () => void {
+    this.stateListeners.add(listener);
+    return () => {
+      this.stateListeners.delete(listener);
+    };
+  }
 
   public async loadFromDb(): Promise<OllamaPauseState> {
     if (!this.pool) return this.getState();
@@ -160,6 +168,7 @@ export class OllamaPauseController {
       this.expiryTimer = null;
     }
 
+    const prevPaused = this.paused;
     this.paused = nextPaused;
     this.pauseUntil = nextPaused ? nextPauseUntil : null;
 
@@ -173,10 +182,15 @@ export class OllamaPauseController {
           this.paused = false;
           this.pauseUntil = null;
           this.releaseAllWaiters();
+          this.notifyStateListeners();
           void this.persistState().catch(() => {});
         }
       }, delayMs);
       this.expiryTimer.unref?.();
+    }
+
+    if (prevPaused !== this.paused) {
+      this.notifyStateListeners();
     }
 
     if (persistAsync) {
@@ -190,6 +204,16 @@ export class OllamaPauseController {
     this.waiters.clear();
     for (const wake of snapshot) {
       wake();
+    }
+  }
+
+  private notifyStateListeners(): void {
+    for (const listener of Array.from(this.stateListeners)) {
+      try {
+        listener(this.paused);
+      } catch {
+        // ignore listener failure
+      }
     }
   }
 

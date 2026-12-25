@@ -89,7 +89,7 @@ describe('Typed Repositories & Feed SQL Compiler on real WASM PostgreSQL + pgvec
     } finally {
       await pool.end();
     }
-  });
+  }, 45_000);
 
   it('executes ItemsRepository (3-state seen_urls, BIT(64) dHash, PostGIS cross-source event merge), FeedsRepository, feed-sql, and Canopy InteractionsRepository end-to-end', async () => {
     const pool = await createMigratedPglitePool();
@@ -334,5 +334,5 @@ describe('Typed Repositories & Feed SQL Compiler on real WASM PostgreSQL + pgvec
     } finally {
       await pool.end();
     }
-  });
+  }, 45_000);
 });

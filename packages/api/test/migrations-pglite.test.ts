@@ -26,6 +26,7 @@ describe('Versioned non-destructive SQL migrations on real WASM PostgreSQL + pgv
       expect(firstRun.applied).toEqual([
         '001_baseline.sql',
         '002_system_settings_and_backoff.sql',
+        '003_persistent_jobs_and_provenance.sql',
       ]);
 
       // Re-running is an idempotent no-op
@@ -34,6 +35,9 @@ describe('Versioned non-destructive SQL migrations on real WASM PostgreSQL + pgv
       expect(secondRun.alreadyApplied).toEqual([
         '001_baseline.sql',
         '002_system_settings_and_backoff.sql',
+        '003_persistent_jobs_and_backoff_or_provenance'.startsWith('003')
+          ? '003_persistent_jobs_and_provenance.sql'
+          : '',
       ]);
 
       // Schema check passes 100%

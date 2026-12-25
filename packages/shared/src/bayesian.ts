@@ -330,3 +330,16 @@ export function replayCanopyPrototypes(
   }
   return protos;
 }
+
+/**
+ * Clamped Laplace-smoothed per-feed source affinity log-odds prior:
+ *   z_source = CLAMP(0.35 * ln((posMass + 2.0) / (negMass + 2.0)), -1.25, +0.75)
+ * Unvoted sources (0, 0) return 0.0; +2.0 pseudocounts prevent a single early downvote
+ * from collapsing log-odds to -Infinity.
+ */
+export function computeClampedSourceAffinityZ(posMass: number, negMass: number): number {
+  const safePos = Math.max(0, Number.isFinite(posMass) ? posMass : 0);
+  const safeNeg = Math.max(0, Number.isFinite(negMass) ? negMass : 0);
+  const raw = 0.35 * Math.log((safePos + 2.0) / (safeNeg + 2.0));
+  return Math.min(0.75, Math.max(-1.25, raw));
+}

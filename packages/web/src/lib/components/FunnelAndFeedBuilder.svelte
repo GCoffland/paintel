@@ -3,6 +3,7 @@
     createPaintelClient,
     type Feed,
     type FilterFunnelResponse,
+    type SourceItem,
     type TagItem,
   } from '$lib/api/client.js';
   import FeedEditorForm from './FeedEditorForm.svelte';
@@ -11,6 +12,7 @@
   interface Props {
     feed: Feed | null;
     tags: TagItem[];
+    sources?: SourceItem[];
     initialFunnel?: FilterFunnelResponse | null;
     isCreateMode?: boolean;
     onSaved: (saved: Feed) => void;
@@ -20,6 +22,7 @@
   let {
     feed,
     tags,
+    sources: propSources,
     initialFunnel = null,
     isCreateMode = false,
     onSaved,
@@ -28,7 +31,10 @@
 
   const client = createPaintelClient();
   let liveFunnel = $state<FilterFunnelResponse | null>(null);
+  let loadedSources = $state<SourceItem[] | null>(null);
+
   const funnel = $derived(liveFunnel ?? initialFunnel);
+  const sources = $derived(propSources ?? loadedSources ?? []);
 
   async function loadFunnel(targetSlug: string) {
     try {
@@ -37,6 +43,19 @@
       liveFunnel = null;
     }
   }
+
+  $effect(() => {
+    if (!propSources && loadedSources === null) {
+      void client
+        .listSources()
+        .then((list) => {
+          loadedSources = list;
+        })
+        .catch(() => {
+          loadedSources = [];
+        });
+    }
+  });
 
   $effect(() => {
     void feed?.slug;
@@ -66,6 +85,7 @@
   <FeedEditorForm
     {feed}
     {tags}
+    {sources}
     {isCreateMode}
     onSaved={handleSaved}
     {onDeleted}

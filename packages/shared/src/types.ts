@@ -35,6 +35,26 @@ export const SourceStatusSchema = Type.Union([
 ]);
 export type SourceStatus = Static<typeof SourceStatusSchema>;
 
+export const SourceExtractionModeSchema = Type.Union([
+  Type.Literal('llm_extract'),
+  Type.Literal('fast_rss'),
+]);
+export type SourceExtractionMode = Static<typeof SourceExtractionModeSchema>;
+
+export const SourceDefaultEntityTypeSchema = Type.Union([
+  Type.Literal('article'),
+  Type.Literal('media'),
+  Type.Literal('discussion'),
+  Type.Literal('listing'),
+]);
+export type SourceDefaultEntityType = Static<typeof SourceDefaultEntityTypeSchema>;
+
+export const JobLaneSchema = Type.Union([
+  Type.Literal('io'),
+  Type.Literal('gpu'),
+]);
+export type JobLane = Static<typeof JobLaneSchema>;
+
 export const ReactionTypeSchema = Type.Union([
   Type.Literal('veto'),
   Type.Literal('dislike'),

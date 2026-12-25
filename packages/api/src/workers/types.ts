@@ -20,6 +20,7 @@ export interface CandidatePrePersist {
   urlHash: string;
   isStub: boolean;
   rssFingerprint?: string | null;
+  isFastRss?: boolean;
 }
 
 export interface MinifluxSyncSummary {

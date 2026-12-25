@@ -13,6 +13,17 @@ export interface LoadedFeedWithPrototypes {
   negProtos: SqlPrototypeParam[];
 }
 
+function normalizeSourceIdsArray(raw: unknown): number[] {
+  if (!Array.isArray(raw)) return [];
+  return Array.from(
+    new Set(
+      raw
+        .map((v) => Number(v))
+        .filter((n) => Number.isInteger(n) && n > 0)
+    )
+  );
+}
+
 export function mapFeedApiRow(r: Record<string, any>) {
   const validCenter = normalizeCoordinates(r.center_lat, r.center_lng);
   return {
@@ -20,6 +31,8 @@ export function mapFeedApiRow(r: Record<string, any>) {
     slug: String(r.slug),
     name: String(r.name),
     allowed_types: r.allowed_types ?? [...ENTITY_TYPES],
+    include_source_ids: normalizeSourceIdsArray(r.include_source_ids),
+    exclude_source_ids: normalizeSourceIdsArray(r.exclude_source_ids),
     require_all_tags: r.require_all_tags ?? [],
     require_any_tags: r.require_any_tags ?? [],
     exclude_tags: r.exclude_tags ?? [],
@@ -103,6 +116,8 @@ export class FeedsRepository {
     slug: string;
     name: string;
     allowedTypes: EntityType[];
+    includeSourceIds?: number[];
+    excludeSourceIds?: number[];
     requireAllTags: string[];
     requireAnyTags: string[];
     excludeTags: string[];
@@ -127,19 +142,21 @@ export class FeedsRepository {
   }) {
     const res = await this.pool.query(
       `INSERT INTO feeds (
-         slug, name, allowed_types, require_all_tags, require_any_tags, exclude_tags,
+         slug, name, allowed_types, include_source_ids, exclude_source_ids,
+         require_all_tags, require_any_tags, exclude_tags,
          require_any_keywords, require_all_keywords, exclude_keywords,
          center_name, center_coords, radius_miles, include_remote,
          max_price, allow_unpriced, only_free, max_age_days,
          seed_topics, seed_embedding, custom_rules, auto_scout,
          push_notify, push_min_prob, is_active
        ) VALUES (
-         $1::text, $2::text, $3::text[], $4::text[], $5::text[], $6::text[],
-         $7::text[], $8::text[], $9::text[],
-         $10::text, CASE WHEN $11::text IS NOT NULL THEN ST_GeogFromText($11::text)::geography ELSE NULL::geography END, $12::numeric, $13::boolean,
-         $14::numeric, $15::boolean, $16::boolean, $17::int,
-         $18::text[], $19::halfvec(1024), $20::jsonb, $21::boolean,
-         $22::boolean, $23::numeric, $24::boolean
+         $1::text, $2::text, $3::text[], $4::int[], $5::int[],
+         $6::text[], $7::text[], $8::text[],
+         $9::text[], $10::text[], $11::text[],
+         $12::text, CASE WHEN $13::text IS NOT NULL THEN ST_GeogFromText($13::text)::geography ELSE NULL::geography END, $14::numeric, $15::boolean,
+         $16::numeric, $17::boolean, $18::boolean, $19::int,
+         $20::text[], $21::halfvec(1024), $22::jsonb, $23::boolean,
+         $24::boolean, $25::numeric, $26::boolean
        )
        RETURNING *,
          (seed_embedding IS NOT NULL) AS has_seed_embedding,
@@ -149,6 +166,8 @@ export class FeedsRepository {
         params.slug,
         params.name,
         params.allowedTypes,
+        normalizeSourceIdsArray(params.includeSourceIds),
+        normalizeSourceIdsArray(params.excludeSourceIds),
         params.requireAllTags,
         params.requireAnyTags,
         params.excludeTags,
@@ -179,6 +198,8 @@ export class FeedsRepository {
     slug: string;
     name: string;
     allowedTypes: EntityType[] | null;
+    includeSourceIds?: number[] | null;
+    excludeSourceIds?: number[] | null;
     requireAllTags: string[] | null;
     requireAnyTags: string[] | null;
     excludeTags: string[] | null;
@@ -205,27 +226,29 @@ export class FeedsRepository {
       `UPDATE feeds SET
          name = $2::text,
          allowed_types = COALESCE($3::text[], allowed_types),
-         require_all_tags = COALESCE($4::text[], require_all_tags),
-         require_any_tags = COALESCE($5::text[], require_any_tags),
-         exclude_tags = COALESCE($6::text[], exclude_tags),
-         require_any_keywords = COALESCE($7::text[], require_any_keywords),
-         require_all_keywords = COALESCE($8::text[], require_all_keywords),
-         exclude_keywords = COALESCE($9::text[], exclude_keywords),
-         center_name = $10::text,
-         center_coords = CASE WHEN $11::text IS NOT NULL THEN ST_GeogFromText($11::text)::geography ELSE NULL::geography END,
-         radius_miles = $12::numeric,
-         include_remote = COALESCE($13::boolean, include_remote),
-         max_price = $14::numeric,
-         allow_unpriced = COALESCE($15::boolean, allow_unpriced),
-         only_free = COALESCE($16::boolean, only_free),
-         max_age_days = $17::int,
-         seed_topics = $18::text[],
-         seed_embedding = CASE WHEN array_length($18::text[], 1) IS NULL THEN NULL ELSE COALESCE($19::halfvec(1024), seed_embedding) END,
-         custom_rules = $20::jsonb,
-         auto_scout = COALESCE($21::boolean, auto_scout),
-         push_notify = COALESCE($22::boolean, push_notify),
-         push_min_prob = COALESCE($23::numeric, push_min_prob),
-         is_active = COALESCE($24::boolean, is_active)
+         include_source_ids = COALESCE($4::int[], include_source_ids),
+         exclude_source_ids = COALESCE($5::int[], exclude_source_ids),
+         require_all_tags = COALESCE($6::text[], require_all_tags),
+         require_any_tags = COALESCE($7::text[], require_any_tags),
+         exclude_tags = COALESCE($8::text[], exclude_tags),
+         require_any_keywords = COALESCE($9::text[], require_any_keywords),
+         require_all_keywords = COALESCE($10::text[], require_all_keywords),
+         exclude_keywords = COALESCE($11::text[], exclude_keywords),
+         center_name = $12::text,
+         center_coords = CASE WHEN $13::text IS NOT NULL THEN ST_GeogFromText($13::text)::geography ELSE NULL::geography END,
+         radius_miles = $14::numeric,
+         include_remote = COALESCE($15::boolean, include_remote),
+         max_price = $16::numeric,
+         allow_unpriced = COALESCE($17::boolean, allow_unpriced),
+         only_free = COALESCE($18::boolean, only_free),
+         max_age_days = $19::int,
+         seed_topics = $20::text[],
+         seed_embedding = CASE WHEN array_length($20::text[], 1) IS NULL THEN NULL ELSE COALESCE($21::halfvec(1024), seed_embedding) END,
+         custom_rules = $22::jsonb,
+         auto_scout = COALESCE($23::boolean, auto_scout),
+         push_notify = COALESCE($24::boolean, push_notify),
+         push_min_prob = COALESCE($25::numeric, push_min_prob),
+         is_active = COALESCE($26::boolean, is_active)
        WHERE slug = $1::text
        RETURNING *,
          (seed_embedding IS NOT NULL) AS has_seed_embedding,
@@ -235,6 +258,12 @@ export class FeedsRepository {
         params.slug,
         params.name,
         params.allowedTypes,
+        params.includeSourceIds !== undefined && params.includeSourceIds !== null
+          ? normalizeSourceIdsArray(params.includeSourceIds)
+          : null,
+        params.excludeSourceIds !== undefined && params.excludeSourceIds !== null
+          ? normalizeSourceIdsArray(params.excludeSourceIds)
+          : null,
         params.requireAllTags,
         params.requireAnyTags,
         params.excludeTags,
@@ -306,6 +335,8 @@ export class FeedsRepository {
         slug: r.slug,
         name: r.name,
         allowed_types: r.allowed_types ?? [...ENTITY_TYPES],
+        include_source_ids: normalizeSourceIdsArray(r.include_source_ids),
+        exclude_source_ids: normalizeSourceIdsArray(r.exclude_source_ids),
         require_all_tags: r.require_all_tags ?? [],
         require_any_tags: r.require_any_tags ?? [],
         exclude_tags: r.exclude_tags ?? [],
@@ -337,7 +368,8 @@ export class FeedsRepository {
   async loadFeedWithPrototypesBySlug(slug: string): Promise<LoadedFeedWithPrototypes | null> {
     const res = await this.pool.query<Record<string, any>>(
       `SELECT
-         id, slug, name, allowed_types, require_all_tags, require_any_tags, exclude_tags,
+         id, slug, name, allowed_types, include_source_ids, exclude_source_ids,
+         require_all_tags, require_any_tags, exclude_tags,
          require_any_keywords, require_all_keywords, exclude_keywords,
          center_name,
          CASE WHEN center_coords IS NOT NULL THEN ST_Y(center_coords::geometry) ELSE NULL END AS center_lat,
@@ -356,7 +388,8 @@ export class FeedsRepository {
   async loadFeedWithPrototypesById(feedId: number): Promise<LoadedFeedWithPrototypes | null> {
     const res = await this.pool.query<Record<string, any>>(
       `SELECT
-         id, slug, name, allowed_types, require_all_tags, require_any_tags, exclude_tags,
+         id, slug, name, allowed_types, include_source_ids, exclude_source_ids,
+         require_all_tags, require_any_tags, exclude_tags,
          require_any_keywords, require_all_keywords, exclude_keywords,
          center_name,
          CASE WHEN center_coords IS NOT NULL THEN ST_Y(center_coords::geometry) ELSE NULL END AS center_lat,

@@ -114,6 +114,7 @@ export interface MinifluxEntry {
   title: string;
   url: string;
   content: string;
+  author?: string;
   published_at?: string;
   feed?: {
     id: number;

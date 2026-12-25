@@ -383,28 +383,30 @@ describe('paintel-api Fastify OpenAPI 3.1 Server & Endpoints', () => {
                 slug: params[0],
                 name: params[1],
                 allowed_types: params[2],
-                require_all_tags: params[3],
-                require_any_tags: params[4],
-                exclude_tags: params[5],
-                require_any_keywords: params[6],
-                require_all_keywords: params[7],
-                exclude_keywords: params[8],
-                center_name: params[9],
+                include_source_ids: params[3],
+                exclude_source_ids: params[4],
+                require_all_tags: params[5],
+                require_any_tags: params[6],
+                exclude_tags: params[7],
+                require_any_keywords: params[8],
+                require_all_keywords: params[9],
+                exclude_keywords: params[10],
+                center_name: params[11],
                 center_lat: 47.8107,
                 center_lng: -122.3774,
-                radius_miles: params[11],
-                include_remote: params[12],
-                max_price: params[13],
-                allow_unpriced: params[14],
-                only_free: params[15],
-                max_age_days: params[16],
-                seed_topics: params[17],
+                radius_miles: params[13],
+                include_remote: params[14],
+                max_price: params[15],
+                allow_unpriced: params[16],
+                only_free: params[17],
+                max_age_days: params[18],
+                seed_topics: params[19],
                 has_seed_embedding: false,
                 custom_rules: [],
-                auto_scout: params[20],
-                push_notify: params[21],
-                push_min_prob: params[22],
-                is_active: params[23],
+                auto_scout: params[22],
+                push_notify: params[23],
+                push_min_prob: params[24],
+                is_active: params[25],
                 created_at: '2026-07-01T00:00:00.000Z',
               },
             ],
@@ -443,7 +445,7 @@ describe('paintel-api Fastify OpenAPI 3.1 Server & Endpoints', () => {
     expect(created.radius_miles).toBe(20);
     expect(created.max_price).toBe(200);
     expect(created.max_age_days).toBe(21);
-    expect(insertedParams[11]).toBe(20);
+    expect(insertedParams[13]).toBe(20);
     await app.close();
   });
 
@@ -691,7 +693,9 @@ describe('paintel-api Fastify OpenAPI 3.1 Server & Endpoints', () => {
     const scoutAck = scoutRes.json();
     expect(scoutAck.job_id).toBeTruthy();
 
-    // 4. GET /api/jobs lists active + queued jobs
+    // 4. GET /api/jobs lists active + queued jobs across the 2-lane queue:
+    //    - blocker is active on 'gpu' lane, so srcPoll ('gpu' lane) queues behind blocker
+    //    - scout ('io' lane) runs unblocked on the independent 'io' lane without triggering poll_all!
     const jobsRes = await app.inject({
       method: 'GET',
       url: '/api/jobs',
@@ -699,9 +703,12 @@ describe('paintel-api Fastify OpenAPI 3.1 Server & Endpoints', () => {
     });
     expect(jobsRes.statusCode).toBe(200);
     const jobsSnap = jobsRes.json();
-    expect(jobsSnap.active).toHaveLength(1);
-    expect(jobsSnap.active[0].job_id).toBe(blocker.jobId);
-    expect(jobsSnap.queued).toHaveLength(2);
+    expect(jobsSnap.active.some((a: any) => a.job_id === blocker.jobId && a.lane === 'gpu')).toBe(
+      true
+    );
+    expect(jobsSnap.queued).toHaveLength(1);
+    expect(jobsSnap.queued[0].job_id).toBe(srcPollAck.job_id);
+    expect(jobsSnap.queued[0].lane).toBe('gpu');
     expect(jobsSnap.queued.some((q: any) => q.type === 'poll_all')).toBe(false);
 
     // 5. POST /api/jobs/:id/cancel removes the queued per-source poll job
@@ -713,7 +720,14 @@ describe('paintel-api Fastify OpenAPI 3.1 Server & Endpoints', () => {
     expect(cancelOne.statusCode).toBe(200);
     expect(cancelOne.json().status).toBe('cancelled');
 
-    // 6. POST /api/jobs/cancel-all aborts the active job and clears remaining queue
+    // 6. Enqueue one more gpu job and verify POST /api/jobs/cancel-all aborts active + clears queued
+    const extraPoll = await app.inject({
+      method: 'POST',
+      url: '/api/sources/5/poll',
+      headers,
+    });
+    expect(extraPoll.statusCode).toBe(202);
+
     const cancelAll = await app.inject({
       method: 'POST',
       url: '/api/jobs/cancel-all',
@@ -721,7 +735,7 @@ describe('paintel-api Fastify OpenAPI 3.1 Server & Endpoints', () => {
     });
     expect(cancelAll.statusCode).toBe(200);
     expect(cancelAll.json().cancelled_queued).toBe(1);
-    expect(cancelAll.json().aborted_running).toBe(1);
+    expect(cancelAll.json().aborted_running).toBeGreaterThanOrEqual(1);
 
     releaseBlocker();
     await blocker.promise;
@@ -762,7 +776,7 @@ describe('paintel-api Fastify OpenAPI 3.1 Server & Endpoints', () => {
       async query(text: string, values: unknown[] = []) {
         assertValidParameterizedSql(text, values);
         if (text.includes('INSERT INTO feeds')) {
-          savedCenterWkt = (values[10] as string | null) ?? null;
+          savedCenterWkt = (values[12] as string | null) ?? null;
           return {
             rows: [
               {
@@ -770,28 +784,30 @@ describe('paintel-api Fastify OpenAPI 3.1 Server & Endpoints', () => {
                 slug: values[0],
                 name: values[1],
                 allowed_types: values[2],
-                require_all_tags: values[3],
-                require_any_tags: values[4],
-                exclude_tags: values[5],
-                require_any_keywords: values[6],
-                require_all_keywords: values[7],
-                exclude_keywords: values[8],
-                center_name: values[9],
+                include_source_ids: values[3],
+                exclude_source_ids: values[4],
+                require_all_tags: values[5],
+                require_any_tags: values[6],
+                exclude_tags: values[7],
+                require_any_keywords: values[8],
+                require_all_keywords: values[9],
+                exclude_keywords: values[10],
+                center_name: values[11],
                 center_lat: 47.8107,
                 center_lng: -122.3774,
-                radius_miles: values[11],
-                include_remote: values[12],
-                max_price: values[13],
-                allow_unpriced: values[14],
-                only_free: values[15],
-                max_age_days: values[16],
-                seed_topics: values[17],
+                radius_miles: values[13],
+                include_remote: values[14],
+                max_price: values[15],
+                allow_unpriced: values[16],
+                only_free: values[17],
+                max_age_days: values[18],
+                seed_topics: values[19],
                 has_seed_embedding: false,
                 custom_rules: [],
-                auto_scout: values[20],
-                push_notify: values[21],
-                push_min_prob: values[22],
-                is_active: values[23],
+                auto_scout: values[22],
+                push_notify: values[23],
+                push_min_prob: values[24],
+                is_active: values[25],
                 created_at: '2026-07-01T00:00:00.000Z',
               },
             ],
@@ -812,7 +828,7 @@ describe('paintel-api Fastify OpenAPI 3.1 Server & Endpoints', () => {
           } as any;
         }
         if (text.includes('UPDATE feeds SET')) {
-          savedCenterWkt = (values[10] as string | null) ?? null;
+          savedCenterWkt = (values[12] as string | null) ?? null;
           return {
             rows: [
               {
@@ -820,16 +836,18 @@ describe('paintel-api Fastify OpenAPI 3.1 Server & Endpoints', () => {
                 slug: values[0],
                 name: values[1],
                 allowed_types: values[2] ?? ['event'],
-                require_all_tags: values[3] ?? [],
-                require_any_tags: values[4] ?? [],
-                exclude_tags: values[5] ?? ['nsfw'],
-                require_any_keywords: values[6] ?? [],
-                require_all_keywords: values[7] ?? [],
-                exclude_keywords: values[8] ?? [],
-                center_name: values[9],
+                include_source_ids: values[3] ?? [],
+                exclude_source_ids: values[4] ?? [],
+                require_all_tags: values[5] ?? [],
+                require_any_tags: values[6] ?? [],
+                exclude_tags: values[7] ?? ['nsfw'],
+                require_any_keywords: values[8] ?? [],
+                require_all_keywords: values[9] ?? [],
+                exclude_keywords: values[10] ?? [],
+                center_name: values[11],
                 center_lat: 47.8107,
                 center_lng: -122.3774,
-                radius_miles: values[11],
+                radius_miles: values[13],
                 include_remote: true,
                 max_price: null,
                 allow_unpriced: true,

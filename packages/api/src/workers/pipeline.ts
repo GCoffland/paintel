@@ -76,7 +76,64 @@ export class PipelineEngine implements WorkerDeps {
     this.searxng = new SearxngClient(config);
     this.ntfy = new NtfyClient(config);
     this.geocoder = createGeocoderService(pool, config, geocoderProvider);
-    this.jobs = new JobManager(1, 15);
+    this.jobs = new JobManager({
+      ioConcurrency: 2,
+      gpuConcurrency: 1,
+      maxRecent: 15,
+      ollamaPause: this.ollamaPause,
+      jobsRepo: this.repos.jobs,
+    });
+    this.registerDurableHandlers();
+  }
+
+  private registerDurableHandlers(): void {
+    this.jobs.registerDurableHandler('gc', async (_row, ctx) => {
+      const summary = await runNightlyGcInternal(this, ctx);
+      return { summary };
+    });
+    this.jobs.registerDurableHandler('scout', async (_row, ctx) => {
+      const count = await runAutonomousScoutInternal(this, ctx);
+      return { summary: `Discovered ${count} new source(s)` };
+    });
+    this.jobs.registerDurableHandler('miniflux', async (row, ctx) => {
+      const skipFeedListSync = Boolean(row.payload?.skipFeedListSync);
+      const res = await syncMinifluxFeedsAndUnreadInternal(this, ctx, { skipFeedListSync });
+      return { summary: `Ingested ${res.ingestedEntries} unread RSS item(s)` };
+    });
+    this.jobs.registerDurableHandler('reconcile', async (row, ctx) => {
+      if (row.lane === 'io') {
+        const limit = typeof row.payload?.limit === 'number' ? row.payload.limit : 50;
+        const healedFeeds = await selfHealFeedCenterCoords(this, ctx.signal);
+        const updated = await backfillMissingItemGeocodesInternal(this, ctx, limit);
+        return { summary: `Geocoded ${updated} item(s) and ${healedFeeds} feed center(s)` };
+      }
+      const summary = await reconcileMinifluxAndSelfHealInternal(this, ctx);
+      return { summary };
+    });
+    this.jobs.registerDurableHandler('rules', async (row, ctx) => {
+      if (row.feed_id) {
+        const summary = await syncFeedRulesInternal(this, row.feed_id, ctx);
+        return { summary };
+      }
+      await syncAllActiveFeedsRulesAndAlertsInternal(this, ctx);
+      return { summary: 'Evaluated active feed rules & alerts' };
+    });
+    this.jobs.registerDurableHandler('poll_source', async (row, ctx) => {
+      if (!row.source_id) return { summary: 'Skipped recovered poll_source without source_id' };
+      const src = await this.lookupSourceById(row.source_id);
+      if (!src) return { summary: `Source #${row.source_id} no longer exists` };
+      if (src.source_type === 'ical') {
+        return { summary: await pollIcalSourceInternal(this, src, ctx) };
+      }
+      if (src.source_type === 'scrape') {
+        return { summary: await pollScrapeSourceInternal(this, src, ctx) };
+      }
+      return { summary: await pollSingleRssSourceInternal(this, src, ctx) };
+    });
+  }
+
+  public async recoverOrphanedJobs(): Promise<{ requeued: number; failed: number }> {
+    return this.jobs.recoverOrphanedJobs();
   }
 
   public async getGlobalDefaultPollIntervalMins(): Promise<number> {
@@ -100,6 +157,8 @@ export class PipelineEngine implements WorkerDeps {
     return this.jobs.enqueueSafe(
       {
         type: 'poll_source',
+        lane: 'gpu',
+        source_id: source.id,
         label: `Polling scrape source: ${source.name}`,
         current_step: `Fetching ${source.url}`,
         target_url: source.url,
@@ -117,6 +176,8 @@ export class PipelineEngine implements WorkerDeps {
     return this.jobs.enqueueSafe(
       {
         type: 'poll_source',
+        lane: 'io',
+        source_id: source.id,
         label: `Polling iCal calendar: ${source.name}`,
         current_step: `Downloading ${source.url}`,
         target_url: source.url,
@@ -139,6 +200,7 @@ export class PipelineEngine implements WorkerDeps {
     return this.jobs.enqueueSafe(
       {
         type: 'miniflux',
+        lane: 'gpu',
         label,
         current_step: `Preparing ${entries.length} RSS item(s)`,
         target_url: entries[0]?.url ?? null,
@@ -179,16 +241,60 @@ export class PipelineEngine implements WorkerDeps {
     jobId: string;
     promise: Promise<MinifluxSyncSummary>;
   } {
+    // Feed list sync runs immediately on the io lane even while Ollama is paused;
+    // unread entry embedding/extraction queues onto the gpu lane!
     return this.jobs.enqueueSafe(
       {
         type: 'miniflux',
-        label: 'Syncing Miniflux RSS subscriptions & unread entries',
+        lane: 'io',
+        payload: { skipFeedListSync: Boolean(options?.skipFeedListSync) },
+        label: 'Syncing Miniflux RSS subscriptions & checking unread queue',
         current_step: 'Connecting to Miniflux API…',
         uses_gpu: false,
       },
       { totalFeeds: 0, importedFeeds: 0, cleanedRejected: 0, ingestedEntries: 0 },
       async (ctx) => {
-        const res = await syncMinifluxFeedsAndUnreadInternal(this, ctx, options);
+        let feedSync = { totalFeeds: 0, importedFeeds: 0, cleanedRejected: 0 };
+        if (!options?.skipFeedListSync) {
+          feedSync = await syncMinifluxFeedListInternal(this, ctx);
+        }
+        ctx.throwIfAborted();
+        ctx.update({
+          current_step: 'Checking Miniflux for unread RSS/Atom entries…',
+          uses_gpu: false,
+        });
+        const unread = await this.miniflux.getUnreadEntries(100, ctx.signal);
+        if (unread.length === 0) {
+          return {
+            result: { ...feedSync, ingestedEntries: 0 },
+            summary: options?.skipFeedListSync
+              ? 'No unread RSS entries waiting'
+              : `Imported ${feedSync.importedFeeds} new RSS feed(s) (${feedSync.totalFeeds} subscribed), 0 unread`,
+          };
+        }
+
+        if (this.ollamaPause.isPaused()) {
+          // Stage unread entries onto GPU lane so IO job finishes cleanly while GPU job waits queued!
+          void (async () => {
+            const doneIds = await this.ingestMinifluxEntries(unread);
+            if (doneIds.length > 0) {
+              await this.miniflux.markEntriesRead(doneIds).catch(() => {});
+            }
+          })();
+          return {
+            result: { ...feedSync, ingestedEntries: 0 },
+            summary: `Synced ${feedSync.totalFeeds} RSS feed(s); staged ${unread.length} unread item(s) onto GPU queue (held while Ollama is paused)`,
+          };
+        }
+
+        const doneIds = await this.ingestMinifluxEntries(unread);
+        if (doneIds.length > 0) {
+          await this.miniflux.markEntriesRead(doneIds, ctx.signal);
+        }
+        const res: MinifluxSyncSummary = {
+          ...feedSync,
+          ingestedEntries: doneIds.length,
+        };
         return {
           result: res,
           summary: options?.skipFeedListSync
@@ -210,6 +316,8 @@ export class PipelineEngine implements WorkerDeps {
     return this.jobs.enqueueSafe(
       {
         type: 'reconcile',
+        lane: 'io',
+        payload: { limit },
         label: `Backfilling missing item coordinates (${this.geocoder.provider.name})`,
         current_step: 'Querying active events, places & listings without coordinates…',
         uses_gpu: false,
@@ -234,6 +342,7 @@ export class PipelineEngine implements WorkerDeps {
     return this.jobs.enqueueSafe(
       {
         type: 'reconcile',
+        lane: 'gpu',
         label: 'RSS reconciliation & missing-embedding self-healer',
         current_step: 'Checking unread RSS entries & missing vectors',
         uses_gpu: true,
@@ -250,6 +359,8 @@ export class PipelineEngine implements WorkerDeps {
     return this.jobs.enqueueSafe(
       {
         type: 'rules',
+        lane: 'gpu',
+        feed_id: feedId,
         label: `Evaluating custom AI rules (feed #${feedId})`,
         current_step: 'Loading candidate posts for custom AI rules',
         uses_gpu: true,
@@ -270,6 +381,7 @@ export class PipelineEngine implements WorkerDeps {
     return this.jobs.enqueueSafe(
       {
         type: 'rules',
+        lane: 'gpu',
         label: 'Evaluating custom AI rules & push alerts across active feeds',
         uses_gpu: true,
       },
@@ -290,6 +402,8 @@ export class PipelineEngine implements WorkerDeps {
     return this.jobs.enqueueSafe(
       {
         type: 'tag_backfill',
+        lane: 'gpu',
+        payload: { slug: tag.slug },
         label: `Backfilling tag #${tag.slug} across existing posts`,
         current_step: `Matching candidate posts for #${tag.slug}`,
         uses_gpu: true,
@@ -306,6 +420,7 @@ export class PipelineEngine implements WorkerDeps {
     return this.jobs.enqueueSafe(
       {
         type: 'scout',
+        lane: 'io',
         label: 'Auto-Scout: discovering new websites via SearXNG',
         current_step: 'Loading feeds with Auto-Discover enabled…',
         uses_gpu: false,
@@ -336,6 +451,8 @@ export class PipelineEngine implements WorkerDeps {
     return this.jobs.enqueueSafe(
       {
         type: 'poll_all',
+        lane: 'gpu',
+        payload: { forceAll, includeReconcile },
         label: forceAll
           ? 'Manual poll: active websites, calendars & RSS'
           : 'Scheduled poll: due websites & calendars',
@@ -425,13 +542,16 @@ export class PipelineEngine implements WorkerDeps {
     jobId: string;
     promise: Promise<string>;
   } {
+    const isIcal = source.source_type === 'ical';
     return this.jobs.enqueueSafe(
       {
         type: 'poll_source',
+        lane: isIcal ? 'io' : 'gpu',
+        source_id: source.id,
         label: `Polling ${source.source_type} source: ${source.name}`,
         current_step: `Starting poll for ${source.url}`,
         target_url: source.url,
-        uses_gpu: source.source_type !== 'ical',
+        uses_gpu: !isIcal,
       },
       'Cancelled by user',
       async (ctx) => {
@@ -453,6 +573,7 @@ export class PipelineEngine implements WorkerDeps {
     return this.jobs.enqueueSafe(
       {
         type: 'gc',
+        lane: 'io',
         label: 'Database cleanup (expired item garbage collection)',
         current_step: 'Removing expired unbookmarked items & old logs…',
         uses_gpu: false,

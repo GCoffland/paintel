@@ -16,12 +16,13 @@
     const raw = [
       { label: '1. Active posts (not dismissed or disliked)', count: s.total_live },
       { label: '2. Selected post types', count: s.after_types },
-      { label: '3. Tag filters (included & hidden tags)', count: s.after_tags },
-      { label: '4. Exact word filters', count: s.after_keywords },
-      { label: '5. Location & distance', count: s.after_geography },
-      { label: '6. Price limits', count: s.after_price },
-      { label: '7. Schedule & post age', count: s.after_temporal },
-      { label: '8. Custom AI rules', count: s.after_custom_rules },
+      { label: '3. Source filters (included & hidden sources)', count: s.after_sources },
+      { label: '4. Tag filters (included & hidden tags)', count: s.after_tags },
+      { label: '5. Exact word filters', count: s.after_keywords },
+      { label: '6. Location & distance', count: s.after_geography },
+      { label: '7. Price limits', count: s.after_price },
+      { label: '8. Schedule & post age', count: s.after_temporal },
+      { label: '9. Custom AI rules', count: s.after_custom_rules },
     ];
     return raw.map((st, idx) => {
       const prev = idx === 0 ? st.count : raw[idx - 1].count;

@@ -112,6 +112,8 @@ export function registerFeedsRoutes(ctx: RouteContext): void {
         slug,
         name: feedName,
         allowedTypes: b.allowed_types ?? [...ENTITY_TYPES],
+        includeSourceIds: b.include_source_ids ?? [],
+        excludeSourceIds: b.exclude_source_ids ?? [],
         requireAllTags: safeStrArray(b.require_all_tags),
         requireAnyTags: safeStrArray(b.require_any_tags),
         excludeTags: b.exclude_tags !== undefined ? safeStrArray(b.exclude_tags) : ['nsfw'],
@@ -222,6 +224,8 @@ export function registerFeedsRoutes(ctx: RouteContext): void {
         slug,
         name: feedName,
         allowedTypes: b.allowed_types ?? null,
+        includeSourceIds: b.include_source_ids ?? null,
+        excludeSourceIds: b.exclude_source_ids ?? null,
         requireAllTags:
           b.require_all_tags !== undefined ? safeStrArray(b.require_all_tags) : null,
         requireAnyTags:
@@ -353,7 +357,13 @@ export function registerFeedsRoutes(ctx: RouteContext): void {
         has_more: hasMore,
         items: pageRows.map((r) => ({
           id: Number(r.id),
-          source_id: r.source_id !== null ? Number(r.source_id) : null,
+          source_id: r.source_id !== null && r.source_id !== undefined ? Number(r.source_id) : null,
+          sources: Array.isArray(r.item_sources_json)
+            ? r.item_sources_json.map((s: any) => ({
+                id: Number(s.id),
+                name: String(s.name),
+              }))
+            : [],
           url: String(r.url),
           entity_type: r.entity_type,
           title: String(r.title),
@@ -389,6 +399,7 @@ export function registerFeedsRoutes(ctx: RouteContext): void {
             z_pos: Number(r.z_pos),
             z_pos_combined: Number(r.z_pos_combined),
             z_neg: Number(r.z_neg),
+            z_source: Number(r.z_source ?? 0),
             z_age: Number(r.z_age),
             z_jitter: Number(r.z_jitter),
           },
@@ -425,6 +436,7 @@ export function registerFeedsRoutes(ctx: RouteContext): void {
         stages: {
           total_live: Number(row.total_live ?? 0),
           after_types: Number(row.after_types ?? 0),
+          after_sources: Number(row.after_sources ?? row.after_types ?? 0),
           after_tags: Number(row.after_tags ?? 0),
           after_keywords: Number(row.after_keywords ?? 0),
           after_geography: Number(row.after_geography ?? 0),

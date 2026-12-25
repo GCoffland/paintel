@@ -91,10 +91,18 @@
           probPct >= 75 && 'prob-high',
           probPct >= 50 && probPct < 75 && 'prob-mid',
         ]}
-        title={`z_base=${item.score_breakdown.z_base.toFixed(2)} z_pos=${item.score_breakdown.z_pos.toFixed(2)} z_neg=${item.score_breakdown.z_neg.toFixed(2)} z_age=${item.score_breakdown.z_age.toFixed(2)}`}
+        title={`z_base=${item.score_breakdown.z_base.toFixed(2)} z_pos=${item.score_breakdown.z_pos.toFixed(2)} z_src=${(item.score_breakdown.z_source ?? 0).toFixed(2)} z_neg=${item.score_breakdown.z_neg.toFixed(2)} z_age=${item.score_breakdown.z_age.toFixed(2)}`}
       >
         {probPct}%
       </span>
+      {#if item.sources && item.sources.length > 0}
+        <span
+          class="pill"
+          title={`Discovered via: ${item.sources.map((s) => s.name).join(', ')}`}
+        >
+          📰 {item.sources[0].name}{#if item.sources.length > 1} +{item.sources.length - 1}{/if}
+        </span>
+      {/if}
       {#if item.is_verifying}
         <span class="pill verifying-pill" title="LLM custom rule verification pending">
           ⏳ Verifying

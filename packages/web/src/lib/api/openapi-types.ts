@@ -299,6 +299,8 @@ export interface paths {
                             slug: string;
                             name: string;
                             allowed_types: ("event" | "personal" | "listing" | "media" | "discussion" | "article" | "place")[];
+                            include_source_ids: number[];
+                            exclude_source_ids: number[];
                             require_all_tags: string[];
                             require_any_tags: string[];
                             exclude_tags: string[];
@@ -348,6 +350,8 @@ export interface paths {
                         slug?: string;
                         name: string;
                         allowed_types?: ("event" | "personal" | "listing" | "media" | "discussion" | "article" | "place")[];
+                        include_source_ids?: number[];
+                        exclude_source_ids?: number[];
                         require_all_tags?: string[];
                         require_any_tags?: string[];
                         exclude_tags?: string[];
@@ -388,6 +392,8 @@ export interface paths {
                             slug: string;
                             name: string;
                             allowed_types: ("event" | "personal" | "listing" | "media" | "discussion" | "article" | "place")[];
+                            include_source_ids: number[];
+                            exclude_source_ids: number[];
                             require_all_tags: string[];
                             require_any_tags: string[];
                             exclude_tags: string[];
@@ -464,6 +470,8 @@ export interface paths {
                         slug?: string;
                         name: string;
                         allowed_types?: ("event" | "personal" | "listing" | "media" | "discussion" | "article" | "place")[];
+                        include_source_ids?: number[];
+                        exclude_source_ids?: number[];
                         require_all_tags?: string[];
                         require_any_tags?: string[];
                         exclude_tags?: string[];
@@ -504,6 +512,8 @@ export interface paths {
                             slug: string;
                             name: string;
                             allowed_types: ("event" | "personal" | "listing" | "media" | "discussion" | "article" | "place")[];
+                            include_source_ids: number[];
+                            exclude_source_ids: number[];
                             require_all_tags: string[];
                             require_any_tags: string[];
                             exclude_tags: string[];
@@ -641,6 +651,10 @@ export interface paths {
                             items: {
                                 id: number;
                                 source_id: number | null;
+                                sources: {
+                                    id: number;
+                                    name: string;
+                                }[];
                                 url: string;
                                 entity_type: "event" | "personal" | "listing" | "media" | "discussion" | "article" | "place";
                                 title: string;
@@ -678,6 +692,7 @@ export interface paths {
                                     z_pos: number;
                                     z_pos_combined: number;
                                     z_neg: number;
+                                    z_source: number;
                                     z_age: number;
                                     z_jitter: number;
                                 };
@@ -738,6 +753,7 @@ export interface paths {
                             stages: {
                                 total_live: number;
                                 after_types: number;
+                                after_sources: number;
                                 after_tags: number;
                                 after_keywords: number;
                                 after_geography: number;
@@ -1466,6 +1482,8 @@ export interface paths {
                             first_failing_at?: string | null;
                             empty_polls: number;
                             poll_interval_mins: number | null;
+                            extraction_mode: "llm_extract" | "fast_rss";
+                            default_entity_type: "article" | "media" | "discussion" | "listing";
                             last_polled_at: string | null;
                             created_at: string;
                         }[];
@@ -1494,6 +1512,8 @@ export interface paths {
                         default_lat?: number | null;
                         default_lng?: number | null;
                         poll_interval_mins?: number | null;
+                        extraction_mode?: "llm_extract" | "fast_rss";
+                        default_entity_type?: "article" | "media" | "discussion" | "listing";
                     };
                 };
             };
@@ -1522,6 +1542,8 @@ export interface paths {
                             first_failing_at?: string | null;
                             empty_polls: number;
                             poll_interval_mins: number | null;
+                            extraction_mode: "llm_extract" | "fast_rss";
+                            default_entity_type: "article" | "media" | "discussion" | "listing";
                             last_polled_at: string | null;
                             created_at: string;
                         };
@@ -1654,6 +1676,8 @@ export interface paths {
                         region_hint?: string | null;
                         poll_interval_mins?: number | null;
                         is_verified_hub?: boolean;
+                        extraction_mode?: "llm_extract" | "fast_rss";
+                        default_entity_type?: "article" | "media" | "discussion" | "listing";
                     };
                 };
             };
@@ -1682,6 +1706,8 @@ export interface paths {
                             first_failing_at?: string | null;
                             empty_polls: number;
                             poll_interval_mins: number | null;
+                            extraction_mode: "llm_extract" | "fast_rss";
+                            default_entity_type: "article" | "media" | "discussion" | "listing";
                             last_polled_at: string | null;
                             created_at: string;
                         };
@@ -1785,6 +1811,7 @@ export interface paths {
                             active: {
                                 job_id: string;
                                 type: "scout" | "poll_all" | "poll_source" | "miniflux" | "reconcile" | "rules" | "tag_backfill" | "gc";
+                                lane: "io" | "gpu";
                                 label: string;
                                 current_step: string;
                                 target_url: string | null;
@@ -1798,6 +1825,7 @@ export interface paths {
                             queued: {
                                 job_id: string;
                                 type: "scout" | "poll_all" | "poll_source" | "miniflux" | "reconcile" | "rules" | "tag_backfill" | "gc";
+                                lane: "io" | "gpu";
                                 label: string;
                                 current_step: string;
                                 target_url: string | null;
@@ -1811,6 +1839,7 @@ export interface paths {
                             recent: {
                                 job_id: string;
                                 type: "scout" | "poll_all" | "poll_source" | "miniflux" | "reconcile" | "rules" | "tag_backfill" | "gc";
+                                lane: "io" | "gpu";
                                 label: string;
                                 last_step: string;
                                 target_url: string | null;
