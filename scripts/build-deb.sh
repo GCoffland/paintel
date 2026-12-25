@@ -43,8 +43,9 @@ DIST_DEB="${REPO_ROOT}/dist-deb"
 
 echo "[build-deb] Building paintel-api ${API_DEB_VERSION} and paintel-web ${WEB_DEB_VERSION} (${DEB_ARCH})..."
 
-# Validate POSIX sh syntax on maintainer scripts up front
+# Validate POSIX sh syntax on maintainer & self-updater scripts up front
 for svc in paintel-api paintel-web; do
+  sh -n "${REPO_ROOT}/packaging/${svc}/${svc}-apply-update.sh"
   for script in postinst prerm postrm; do
     sh -n "${REPO_ROOT}/packaging/${svc}/debian/${script}"
   done
@@ -102,6 +103,9 @@ normalize_stage_permissions() {
   chmod 0755 "${stage_root}/DEBIAN/postinst" \
              "${stage_root}/DEBIAN/prerm" \
              "${stage_root}/DEBIAN/postrm"
+  if [ -d "${stage_root}/usr/lib/paintel" ]; then
+    find "${stage_root}/usr/lib/paintel" -type f -name "*.sh" -exec chmod 0755 {} +
+  fi
 }
 
 # -----------------------------------------------------------------------------
@@ -125,6 +129,7 @@ echo "[build-deb] Staging paintel-api..."
 STAGE_API="${BUILD_TMP}/stage-paintel-api"
 mkdir -p "${STAGE_API}/opt/paintel-api" \
          "${STAGE_API}/etc/paintel" \
+         "${STAGE_API}/usr/lib/paintel" \
          "${STAGE_API}/usr/lib/systemd/system" \
          "${STAGE_API}/DEBIAN"
 
@@ -187,6 +192,9 @@ fi
 
 cp "${REPO_ROOT}/packaging/paintel-api/paintel-api.env" "${STAGE_API}/etc/paintel/paintel-api.env"
 cp "${REPO_ROOT}/packaging/paintel-api/paintel-api.service" "${STAGE_API}/usr/lib/systemd/system/paintel-api.service"
+cp "${REPO_ROOT}/packaging/paintel-api/paintel-api-updater.path" "${STAGE_API}/usr/lib/systemd/system/paintel-api-updater.path"
+cp "${REPO_ROOT}/packaging/paintel-api/paintel-api-updater.service" "${STAGE_API}/usr/lib/systemd/system/paintel-api-updater.service"
+cp "${REPO_ROOT}/packaging/paintel-api/paintel-api-apply-update.sh" "${STAGE_API}/usr/lib/paintel/paintel-api-apply-update.sh"
 cp "${REPO_ROOT}/packaging/paintel-api/debian/conffiles" "${STAGE_API}/DEBIAN/conffiles"
 cp "${REPO_ROOT}/packaging/paintel-api/debian/postinst" "${STAGE_API}/DEBIAN/postinst"
 cp "${REPO_ROOT}/packaging/paintel-api/debian/prerm" "${STAGE_API}/DEBIAN/prerm"
@@ -215,6 +223,7 @@ echo "[build-deb] Staging paintel-web..."
 STAGE_WEB="${BUILD_TMP}/stage-paintel-web"
 mkdir -p "${STAGE_WEB}/opt/paintel-web" \
          "${STAGE_WEB}/etc/paintel" \
+         "${STAGE_WEB}/usr/lib/paintel" \
          "${STAGE_WEB}/usr/lib/systemd/system" \
          "${STAGE_WEB}/DEBIAN"
 
@@ -249,6 +258,9 @@ fi
 
 cp "${REPO_ROOT}/packaging/paintel-web/paintel-web.env" "${STAGE_WEB}/etc/paintel/paintel-web.env"
 cp "${REPO_ROOT}/packaging/paintel-web/paintel-web.service" "${STAGE_WEB}/usr/lib/systemd/system/paintel-web.service"
+cp "${REPO_ROOT}/packaging/paintel-web/paintel-web-updater.path" "${STAGE_WEB}/usr/lib/systemd/system/paintel-web-updater.path"
+cp "${REPO_ROOT}/packaging/paintel-web/paintel-web-updater.service" "${STAGE_WEB}/usr/lib/systemd/system/paintel-web-updater.service"
+cp "${REPO_ROOT}/packaging/paintel-web/paintel-web-apply-update.sh" "${STAGE_WEB}/usr/lib/paintel/paintel-web-apply-update.sh"
 cp "${REPO_ROOT}/packaging/paintel-web/debian/conffiles" "${STAGE_WEB}/DEBIAN/conffiles"
 cp "${REPO_ROOT}/packaging/paintel-web/debian/postinst" "${STAGE_WEB}/DEBIAN/postinst"
 cp "${REPO_ROOT}/packaging/paintel-web/debian/prerm" "${STAGE_WEB}/DEBIAN/prerm"

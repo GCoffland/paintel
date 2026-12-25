@@ -205,6 +205,125 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/system/updates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Check installed paintel-api version and latest signed APT repository versions */
+        get: {
+            parameters: {
+                query?: {
+                    refresh?: boolean;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Default Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            apt_repo_url: string;
+                            checked_at: string;
+                            check_error: string | null;
+                            backend: {
+                                package_name: string;
+                                current_version: string;
+                                target_version: string | null;
+                                update_available: boolean;
+                                deb_managed: boolean;
+                                updater_ready: boolean;
+                                last_operation: {
+                                    package_name: string;
+                                    state: "idle" | "running" | "succeeded" | "failed";
+                                    from_version: string | null;
+                                    to_version: string | null;
+                                    installed_version: string | null;
+                                    started_at: string | null;
+                                    finished_at: string | null;
+                                    message: string | null;
+                                    log_tail: string | null;
+                                } | null;
+                            };
+                            catalog: {
+                                paintel_api: string | null;
+                                paintel_web: string | null;
+                            };
+                        };
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/system/updates/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Trigger detached systemd APT self-update for paintel-api */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Default Response */
+                202: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            accepted: boolean;
+                            package_name: string;
+                            from_version: string;
+                            to_version: string | null;
+                            message: string;
+                        };
+                    };
+                };
+                /** @description Default Response */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: string;
+                            message: string;
+                        };
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings": {
         parameters: {
             query?: never;

@@ -4,6 +4,8 @@ set -e
 case "$1" in
   remove)
     if [ -d /run/systemd/system ]; then
+      systemctl stop paintel-web-updater.path >/dev/null 2>&1 || true
+      systemctl disable paintel-web-updater.path >/dev/null 2>&1 || true
       systemctl stop paintel-web.service || true
       systemctl disable paintel-web.service || true
     fi

@@ -5,6 +5,7 @@ import type { CustomRule } from '@paintel/shared';
 import type { ApiConfig } from '../config.js';
 import type { DbPoolLike } from '../db/pool.js';
 import type { Repositories } from '../db/repositories/index.js';
+import type { SystemUpdaterService } from '../services/system-updater.js';
 import type { PipelineEngine } from '../workers/pipeline.js';
 
 export type TypedFastifyApp = FastifyInstance<
@@ -21,6 +22,7 @@ export interface RouteContext {
   readonly pool: DbPoolLike;
   readonly repos: Repositories;
   readonly pipeline: PipelineEngine;
+  readonly updater: SystemUpdaterService;
 }
 
 export function safeStr(val: unknown): string {

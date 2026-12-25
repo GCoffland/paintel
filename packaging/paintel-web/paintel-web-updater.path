@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch for paintel-web self-update trigger from Web UI
+
+[Path]
+PathExists=/var/lib/paintel/trigger-update-web.json
+Unit=paintel-web-updater.service
+
+[Install]
+WantedBy=multi-user.target

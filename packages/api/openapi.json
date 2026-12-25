@@ -3,7 +3,7 @@
   "info": {
     "title": "paintel-api",
     "description": "Personal World-Model & Standing-Query Engine REST API",
-    "version": "0.1.6"
+    "version": "0.1.7"
   },
   "components": {
     "securitySchemes": {
@@ -730,6 +730,326 @@
                           }
                         }
                       }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/system/updates": {
+      "get": {
+        "summary": "Check installed paintel-api version and latest signed APT repository versions",
+        "tags": [
+          "System"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "boolean"
+            },
+            "in": "query",
+            "name": "refresh",
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "apt_repo_url",
+                    "checked_at",
+                    "check_error",
+                    "backend",
+                    "catalog"
+                  ],
+                  "properties": {
+                    "apt_repo_url": {
+                      "type": "string"
+                    },
+                    "checked_at": {
+                      "type": "string"
+                    },
+                    "check_error": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "backend": {
+                      "type": "object",
+                      "required": [
+                        "package_name",
+                        "current_version",
+                        "target_version",
+                        "update_available",
+                        "deb_managed",
+                        "updater_ready",
+                        "last_operation"
+                      ],
+                      "properties": {
+                        "package_name": {
+                          "type": "string"
+                        },
+                        "current_version": {
+                          "type": "string"
+                        },
+                        "target_version": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "update_available": {
+                          "type": "boolean"
+                        },
+                        "deb_managed": {
+                          "type": "boolean"
+                        },
+                        "updater_ready": {
+                          "type": "boolean"
+                        },
+                        "last_operation": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "required": [
+                                "package_name",
+                                "state",
+                                "from_version",
+                                "to_version",
+                                "installed_version",
+                                "started_at",
+                                "finished_at",
+                                "message",
+                                "log_tail"
+                              ],
+                              "properties": {
+                                "package_name": {
+                                  "type": "string"
+                                },
+                                "state": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "enum": [
+                                        "idle"
+                                      ]
+                                    },
+                                    {
+                                      "type": "string",
+                                      "enum": [
+                                        "running"
+                                      ]
+                                    },
+                                    {
+                                      "type": "string",
+                                      "enum": [
+                                        "succeeded"
+                                      ]
+                                    },
+                                    {
+                                      "type": "string",
+                                      "enum": [
+                                        "failed"
+                                      ]
+                                    }
+                                  ]
+                                },
+                                "from_version": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "to_version": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "installed_version": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "started_at": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "finished_at": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "message": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "log_tail": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                }
+                              }
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      }
+                    },
+                    "catalog": {
+                      "type": "object",
+                      "required": [
+                        "paintel_api",
+                        "paintel_web"
+                      ],
+                      "properties": {
+                        "paintel_api": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "paintel_web": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/system/updates/apply": {
+      "post": {
+        "summary": "Trigger detached systemd APT self-update for paintel-api",
+        "tags": [
+          "System"
+        ],
+        "responses": {
+          "202": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "accepted",
+                    "package_name",
+                    "from_version",
+                    "to_version",
+                    "message"
+                  ],
+                  "properties": {
+                    "accepted": {
+                      "type": "boolean"
+                    },
+                    "package_name": {
+                      "type": "string"
+                    },
+                    "from_version": {
+                      "type": "string"
+                    },
+                    "to_version": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
                     }
                   }
                 }

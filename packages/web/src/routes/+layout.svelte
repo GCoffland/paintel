@@ -4,6 +4,7 @@
   import { page } from '$app/state';
   import { createPaintelClient, type OllamaPauseState } from '$lib/api/client.js';
   import { formatPauseUntilLabel } from '$lib/ui-helpers.js';
+  import { countAvailableServiceUpdates } from '$lib/update-ui-helpers.js';
   import {
     buildFeedSwitchHref,
     buildFeedViewHref,
@@ -17,6 +18,22 @@
   let pauseOverride = $state<OllamaPauseState | null>(null);
   let pauseBusy = $state(false);
   let pauseMenuOpen = $state(false);
+  let availableUpdatesCount = $state(0);
+  let checkedLayoutUpdates = $state(false);
+
+  $effect(() => {
+    if (checkedLayoutUpdates) return;
+    checkedLayoutUpdates = true;
+    void Promise.allSettled([
+      client.getSystemUpdates(false),
+      client.getWebUpdates(false),
+    ]).then(([bRes, fRes]) => {
+      availableUpdatesCount = countAvailableServiceUpdates(
+        bRes.status === 'fulfilled' ? bRes.value.backend : null,
+        fRes.status === 'fulfilled' ? fRes.value.frontend : null
+      );
+    });
+  });
 
   // Sync local override whenever layout load data updates
   $effect(() => {
@@ -183,7 +200,17 @@
         href="/health"
         data-sveltekit-noscroll
         class={['nav-item', activeSection === 'health' && 'active']}
-      >🩺 System Health</a>
+      >
+        <span>🩺 System Health</span>
+        {#if availableUpdatesCount > 0}
+          <span
+            class="upd-badge"
+            title={`${availableUpdatesCount} package update${availableUpdatesCount > 1 ? 's' : ''} available`}
+          >
+            ⬆ {availableUpdatesCount}
+          </span>
+        {/if}
+      </a>
     </div>
   </aside>
 
@@ -305,6 +332,15 @@
   .brand-sub {
     font-size: 0.75rem;
     color: var(--text-muted);
+  }
+  .upd-badge {
+    font-size: 0.7rem;
+    font-weight: 700;
+    color: var(--accent);
+    background: rgba(56, 189, 248, 0.18);
+    border: 1px solid rgba(56, 189, 248, 0.45);
+    padding: 0.08rem 0.42rem;
+    border-radius: 999px;
   }
   .pause-ctrl-wrap {
     position: relative;

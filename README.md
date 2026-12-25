@@ -26,7 +26,7 @@
 - **2-Lane Persistent PostgreSQL Work Queue (`io` vs `gpu`) & VRAM-Preserving Ollama Pause Latch:** `JobManager` persists jobs in `background_jobs` with crash recovery and runs non-LLM tasks (`.ics` refreshes, OPML/feed-list syncs, SearXNG scout, geocoding, GC) on an unblocked **`io` lane (`concurrency = 2`)** while isolating inference onto a **`gpu` lane (`concurrency = 1`)** gated by `OllamaPauseController` (`POST /api/ollama/pause`, never sending `keep_alive: 0` or unloading VRAM models) with instant `AbortController` HTTP socket cancellation.
 - **Anti-Zombie & Ratchet Ingestion:** Single-join 3-state `seen_urls` gate, static-hub 35-day `RRULE` rolling lease renewal, 1-hop leaf enrichment, `sharp` 64-bit `dHash` HNSW meme deduplication, cross-source event merging (`±1h` + `250m`), and price-drop tracking (`attributes.previous_price`).
 - **DST-Safe Server-Side Calendar, CARTO Dark Map & URL-Driven SvelteKit UI:** Pre-write `UID` / `RECURRENCE-ID` `.ics` grouping with Windows-to-IANA `TZID` normalization and floating `Date.UTC` `rrule.js` expansion across DST transitions; SSR-preloaded SvelteKit URL routing (`/feeds/[slug]`, `/calendar`, `/map`, `/bookmarks`, `/tags`, `/sources`, `/health`) with CARTO Dark Matter hotspot map tiles and progressive-disclosure feed builder tooltips.
-- **Live Job Control & Instant HTTP Socket Cancellation:** Serialized `JobManager` queue tracks active, queued, and recent background jobs with live progress, target URLs, and `[GPU]` / `[CPU/Net]` badges; cancelling a job triggers `AbortController` down into in-flight Ollama, Firecrawl, SearXNG, geocoder, and SSRF-guarded HTTP sockets so GPU generation stops immediately.
+- **Live Job Control, Instant HTTP Socket Cancellation & 1-Click Web UI Self-Updater:** Serialized `JobManager` queue tracks active, queued, and recent background jobs with live progress, target URLs, and `GPU Lane` / `IO Lane` badges (`AbortController` closes in-flight sockets immediately on cancel); `/health` checks the configured signed APT repository (`Packages` index) and exposes independent **Backend (`paintel-api`)** and **Frontend (`paintel-web`)** upgrade buttons (`from → to` versions) backed by detached `systemd` `.path` units (`paintel-api-updater.path`, `paintel-web-updater.path`) so upgrades succeed without `sudo`, `NoNewPrivileges` violations, or cgroup self-termination.
 - **Decoupled Geocoder Provider Adapters (`Photon` Default + `Nominatim`):** Pluggable `GeocoderProvider` interface wrapped by a PostgreSQL-cached `GeocoderService` (`GEOCODER_PROVIDER=photon | nominatim`, optional `GEOCODER_URL` & `GEOCODER_API_KEY`), with `(0, 0)` Null-Island rejection, startup feed-center self-healing, and missing-coordinate item backfills.
 - **Outbound SSRF Guard:** Direct `.ics`, `<head>` RSS discovery, and raster image fetches (`8 MB` cap, `10s` timeout) run over native `node:http` / `node:https` blocking private/reserved IPv4 & IPv6 transition prefixes (`::ffff:0:0/96`, `64:ff9b::/96`, `2002::/16`) before connect, inside DNS `options.all` lookup hooks, and across every `30x` redirect.
 
@@ -131,7 +131,7 @@ apt-get install -y paintel-web
 #### A. Install `paintel-api` (`:4000`)
 
 ```bash
-apt install ./dist-deb/paintel-api_0.1.6-1_amd64.deb
+apt install ./dist-deb/paintel-api_0.1.7-1_amd64.deb
 $EDITOR /etc/paintel/paintel-api.env
 systemctl start paintel-api
 systemctl status paintel-api
@@ -152,7 +152,7 @@ In Miniflux (`Settings -> Integrations -> Webhook`):
 #### B. Install `paintel-web` (`:3000`)
 
 ```bash
-apt install ./dist-deb/paintel-web_0.1.8-1_amd64.deb
+apt install ./dist-deb/paintel-web_0.1.9-1_amd64.deb
 $EDITOR /etc/paintel/paintel-web.env
 systemctl start paintel-web
 systemctl status paintel-web

@@ -1,0 +1,12 @@
+[Unit]
+Description=Apply signed APT upgrade for paintel-web
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/lib/paintel/paintel-web-apply-update.sh
+TimeoutStartSec=300
+SyslogIdentifier=paintel-web-updater

@@ -4,6 +4,8 @@ set -e
 case "$1" in
   remove)
     if [ -d /run/systemd/system ]; then
+      systemctl stop paintel-api-updater.path >/dev/null 2>&1 || true
+      systemctl disable paintel-api-updater.path >/dev/null 2>&1 || true
       systemctl stop paintel-api.service || true
       systemctl disable paintel-api.service || true
     fi

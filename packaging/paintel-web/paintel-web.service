@@ -18,6 +18,8 @@ KillMode=mixed
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=full
+StateDirectory=paintel
+StateDirectoryMode=0775
 SyslogIdentifier=paintel-web
 
 [Install]

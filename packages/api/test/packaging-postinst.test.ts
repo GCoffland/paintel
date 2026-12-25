@@ -60,4 +60,60 @@ describe('Debian postinst CHANGE_ME Guard (Ignores # Comment Lines on Upgrade)',
     ].join('\n');
     expect(runGrep(indentedUnconfigured)).toBe(0);
   });
+
+  it('ships detached systemd .path + oneshot root updater units and sh -n validated apply-update scripts for both packages without cgroup suicide on upgrade', () => {
+    for (const [pkg, shortKey] of [
+      ['paintel-api', 'api'],
+      ['paintel-web', 'web'],
+    ] as const) {
+      const mainService = readFileSync(
+        resolve(REPO_ROOT, `packaging/${pkg}/${pkg}.service`),
+        'utf8'
+      );
+      expect(mainService).toContain('StateDirectory=paintel');
+      expect(mainService).toContain('NoNewPrivileges=true');
+
+      const pathUnit = readFileSync(
+        resolve(REPO_ROOT, `packaging/${pkg}/${pkg}-updater.path`),
+        'utf8'
+      );
+      expect(pathUnit).toContain(`PathExists=/var/lib/paintel/trigger-update-${shortKey}.json`);
+      expect(pathUnit).toContain(`Unit=${pkg}-updater.service`);
+
+      const updaterSvc = readFileSync(
+        resolve(REPO_ROOT, `packaging/${pkg}/${pkg}-updater.service`),
+        'utf8'
+      );
+      expect(updaterSvc).toContain('Type=oneshot');
+      expect(updaterSvc).toContain('User=root');
+      expect(updaterSvc).toContain(`ExecStart=/usr/lib/paintel/${pkg}-apply-update.sh`);
+
+      const applyScriptPath = resolve(
+        REPO_ROOT,
+        `packaging/${pkg}/${pkg}-apply-update.sh`
+      );
+      const applyScript = readFileSync(applyScriptPath, 'utf8');
+      expect(applyScript).toContain(`rm -f "/var/lib/paintel/trigger-update-${shortKey}.json"`);
+      expect(applyScript).toContain('flock');
+      expect(applyScript).toContain('--force-confdef');
+      expect(applyScript).toContain('--force-confold');
+      expect(applyScript).toContain(`install -y --only-upgrade ${pkg}`);
+
+      const shCheck = spawnSync('sh', ['-n', applyScriptPath], { encoding: 'utf8' });
+      expect(shCheck.status, `${pkg}-apply-update.sh sh -n: ${shCheck.stderr}`).toBe(0);
+
+      const postinst = readFileSync(
+        resolve(REPO_ROOT, `packaging/${pkg}/debian/postinst`),
+        'utf8'
+      );
+      expect(postinst).toContain(`systemctl enable --now ${pkg}-updater.path`);
+
+      const prerm = readFileSync(
+        resolve(REPO_ROOT, `packaging/${pkg}/debian/prerm`),
+        'utf8'
+      );
+      // prerm MUST NOT stop the updater service during upgrade!
+      expect(prerm).not.toContain(`stop ${pkg}-updater.service`);
+    }
+  });
 });

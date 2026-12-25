@@ -12,9 +12,14 @@ case "$1" in
       chmod 0640 /etc/paintel/paintel-api.env
     fi
 
+    mkdir -p /var/lib/paintel
+    chown paintel:paintel /var/lib/paintel
+    chmod 0775 /var/lib/paintel
+
     if [ -d /run/systemd/system ]; then
       systemctl daemon-reload
       systemctl enable paintel-api.service >/dev/null 2>&1 || true
+      systemctl enable --now paintel-api-updater.path >/dev/null 2>&1 || true
     fi
 
     if [ -f /etc/paintel/paintel-api.env ] && grep -Eq '^[[:space:]]*[^#[:space:]][^=]*=.*CHANGE_ME' /etc/paintel/paintel-api.env; then

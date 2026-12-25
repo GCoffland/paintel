@@ -11,10 +11,12 @@ import { registerHealthRoutes } from './routes/health.js';
 import { registerJobsRoutes } from './routes/jobs.js';
 import { registerSettingsRoutes } from './routes/settings.js';
 import { registerSourcesRoutes } from './routes/sources.js';
+import { registerSystemRoutes } from './routes/system.js';
 import { registerTagsRoutes } from './routes/tags.js';
 import type { RouteContext } from './routes/utils.js';
 import { registerWebhooksRoutes } from './routes/webhooks.js';
 import { verifyBearerToken } from './security/auth.js';
+import { SystemUpdaterService } from './services/system-updater.js';
 import { PipelineEngine } from './workers/pipeline.js';
 import { WorkerScheduler } from './workers/scheduler.js';
 
@@ -23,6 +25,7 @@ declare module 'fastify' {
     repos: Repositories;
     pipeline: PipelineEngine;
     scheduler: WorkerScheduler;
+    updater: SystemUpdaterService;
   }
   interface FastifyRequest {
     rawBody?: Buffer;
@@ -32,6 +35,7 @@ declare module 'fastify' {
 export interface BuildApiAppOptions {
   config: ApiConfig;
   pool?: DbPoolLike;
+  updater?: SystemUpdaterService;
 }
 
 export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyInstance> {
@@ -41,6 +45,11 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
   const pipeline = new PipelineEngine(pool, config);
   await pipeline.ollamaPause.loadFromDb().catch(() => {});
   const scheduler = new WorkerScheduler(pipeline);
+  const updater =
+    options.updater ??
+    new SystemUpdaterService({
+      aptRepoUrl: config.aptRepoUrl || undefined,
+    });
 
   const app = Fastify({
     logger: config.logLevel === 'silent' ? false : { level: config.logLevel },
@@ -50,6 +59,7 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
   app.decorate('repos', pipeline.repos);
   app.decorate('pipeline', pipeline);
   app.decorate('scheduler', scheduler);
+  app.decorate('updater', updater);
 
   // Preserve exact raw Buffer body on application/json requests for Miniflux HMAC verification
   app.removeContentTypeParser('application/json');
@@ -89,7 +99,7 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
       info: {
         title: 'paintel-api',
         description: 'Personal World-Model & Standing-Query Engine REST API',
-        version: '0.1.6',
+        version: '0.1.7',
       },
       components: {
         securitySchemes: {
@@ -139,9 +149,11 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
     pool,
     repos: pipeline.repos,
     pipeline,
+    updater,
   };
 
   registerHealthRoutes(routeCtx);
+  registerSystemRoutes(routeCtx);
   registerSettingsRoutes(routeCtx);
   registerFeedsRoutes(routeCtx);
   registerBookmarksRoutes(routeCtx);

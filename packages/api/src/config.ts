@@ -24,6 +24,7 @@ export interface ApiConfig {
   ntfyUrl: string;
   ntfyTopic: string;
   ntfyToken: string;
+  aptRepoUrl: string;
   enableWorkers: boolean;
 }
 
@@ -69,6 +70,7 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     ntfyUrl: (env.NTFY_URL || '').replace(/\/+$/, ''),
     ntfyTopic: env.NTFY_TOPIC || 'paintel',
     ntfyToken: env.NTFY_TOKEN || '',
+    aptRepoUrl: (env.APT_REPO_URL || '').trim(),
     enableWorkers: env.ENABLE_WORKERS !== 'false',
   };
 }

@@ -52,6 +52,18 @@ export type CreateSourceBody =
   NonNullable<paths['/api/sources']['post']['requestBody']>['content']['application/json'];
 export type PatchSourceBody =
   NonNullable<paths['/api/sources/{id}']['patch']['requestBody']>['content']['application/json'];
+export type SystemUpdatesResponse =
+  paths['/api/system/updates']['get']['responses'][200]['content']['application/json'];
+export type PackageUpdateInfo = SystemUpdatesResponse['backend'];
+export type ApplyUpdateResponse =
+  paths['/api/system/updates/apply']['post']['responses'][202]['content']['application/json'];
+
+export interface WebUpdaterResponse {
+  apt_repo_url: string;
+  checked_at: string;
+  check_error: string | null;
+  frontend: PackageUpdateInfo;
+}
 
 async function requestJson<T>(
   fetchFn: typeof fetch,
@@ -293,5 +305,23 @@ export function createPaintelClient(fetchFn: typeof fetch = fetch) {
           method: 'POST',
         }
       ),
+    getSystemUpdates: (refresh = false) =>
+      requestJson<SystemUpdatesResponse>(
+        fetchFn,
+        `/api/system/updates${refresh ? '?refresh=true' : ''}`
+      ),
+    applyBackendUpdate: () =>
+      requestJson<ApplyUpdateResponse>(fetchFn, '/api/system/updates/apply', {
+        method: 'POST',
+      }),
+    getWebUpdates: (refresh = false) =>
+      requestJson<WebUpdaterResponse>(
+        fetchFn,
+        `/api/web-updater${refresh ? '?refresh=true' : ''}`
+      ),
+    applyFrontendUpdate: () =>
+      requestJson<ApplyUpdateResponse>(fetchFn, '/api/web-updater', {
+        method: 'POST',
+      }),
   };
 }

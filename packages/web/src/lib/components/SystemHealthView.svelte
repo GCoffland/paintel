@@ -11,6 +11,7 @@
   import HealthOverviewCards from './HealthOverviewCards.svelte';
   import LiveJobsPanel from './LiveJobsPanel.svelte';
   import PipelineStageFunnel from './PipelineStageFunnel.svelte';
+  import SystemUpdatesPanel from './SystemUpdatesPanel.svelte';
 
   interface Props {
     initialHealth?: HealthData | null;
@@ -189,6 +190,12 @@
   {#if errText}
     <div class="err-box">{errText}</div>
   {/if}
+
+  <SystemUpdatesPanel
+    onToast={(msg) => (actionToast = msg)}
+    onError={(msg) => (liveErr = msg)}
+    onUpdatesCompleted={() => refreshAll(true)}
+  />
 
   <LiveJobsPanel
     {jobs}

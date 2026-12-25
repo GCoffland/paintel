@@ -537,3 +537,51 @@ export const HealthStageLogsResponseSchema = Type.Object({
   stage: Type.Union([PipelineStageSchema, Type.Null()]),
   logs: Type.Array(PipelineStageLogItemSchema),
 });
+
+export const UpdateOperationStateSchema = Type.Union([
+  Type.Literal('idle'),
+  Type.Literal('running'),
+  Type.Literal('succeeded'),
+  Type.Literal('failed'),
+]);
+
+export const LastUpdateOperationSchema = Type.Object({
+  package_name: Type.String(),
+  state: UpdateOperationStateSchema,
+  from_version: Type.Union([Type.String(), Type.Null()]),
+  to_version: Type.Union([Type.String(), Type.Null()]),
+  installed_version: Type.Union([Type.String(), Type.Null()]),
+  started_at: Type.Union([Type.String(), Type.Null()]),
+  finished_at: Type.Union([Type.String(), Type.Null()]),
+  message: Type.Union([Type.String(), Type.Null()]),
+  log_tail: Type.Union([Type.String(), Type.Null()]),
+});
+
+export const PackageUpdateInfoSchema = Type.Object({
+  package_name: Type.String(),
+  current_version: Type.String(),
+  target_version: Type.Union([Type.String(), Type.Null()]),
+  update_available: Type.Boolean(),
+  deb_managed: Type.Boolean(),
+  updater_ready: Type.Boolean(),
+  last_operation: Type.Union([LastUpdateOperationSchema, Type.Null()]),
+});
+
+export const SystemUpdatesResponseSchema = Type.Object({
+  apt_repo_url: Type.String(),
+  checked_at: Type.String(),
+  check_error: Type.Union([Type.String(), Type.Null()]),
+  backend: PackageUpdateInfoSchema,
+  catalog: Type.Object({
+    paintel_api: Type.Union([Type.String(), Type.Null()]),
+    paintel_web: Type.Union([Type.String(), Type.Null()]),
+  }),
+});
+
+export const ApplyUpdateResponseSchema = Type.Object({
+  accepted: Type.Boolean(),
+  package_name: Type.String(),
+  from_version: Type.String(),
+  to_version: Type.Union([Type.String(), Type.Null()]),
+  message: Type.String(),
+});
