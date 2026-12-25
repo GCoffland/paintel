@@ -182,8 +182,27 @@ describe('Startup migrations, OllamaPauseController & 24h exponential source bac
       const timedEmbed = await ollama.embedBatch(['query: after timer']);
       expect(timedEmbed).toHaveLength(1);
       expect(pauseCtrl.isPaused()).toBe(false);
+
+      // 5. Sub-millisecond CLOCK_MONOTONIC vs CLOCK_REALTIME phase boundary regression test:
+      //    Even when setTimeout fires slightly before wall-clock Date.now() reaches pause_until,
+      //    OllamaPauseController MUST re-arm and release waiters rather than stranding them.
+      for (let i = 0; i < 30; i++) {
+        const subCtrl = new OllamaPauseController();
+        const d0 = Date.now();
+        while (Date.now() === d0) {
+          // align right after a wall-clock millisecond tick
+        }
+        await subCtrl.setPause({ paused: true, duration_mins: 0.0002 }); // 12ms
+        const outcome = await Promise.race([
+          subCtrl.waitUntilUnpaused().then(() => 'released' as const),
+          new Promise<'deadlocked'>((r) => setTimeout(() => r('deadlocked'), 250)),
+        ]);
+        subCtrl.dispose();
+        expect(outcome, `Deadlocked on iteration ${i}`).toBe('released');
+      }
     } finally {
       pauseCtrl.dispose();
+      ollamaServer.closeAllConnections?.();
       await new Promise<void>((r) => ollamaServer.close(() => r()));
     }
   });

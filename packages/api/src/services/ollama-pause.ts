@@ -158,6 +158,41 @@ export class OllamaPauseController {
     }
   }
 
+  private scheduleExpiryTimer(): void {
+    if (this.expiryTimer) {
+      clearTimeout(this.expiryTimer);
+      this.expiryTimer = null;
+    }
+    if (!this.paused || !this.pauseUntil) return;
+
+    const remainingMs = Date.parse(this.pauseUntil) - Date.now();
+    if (!Number.isFinite(remainingMs) || remainingMs <= 0) {
+      this.paused = false;
+      this.pauseUntil = null;
+      this.releaseAllWaiters();
+      this.notifyStateListeners();
+      void this.persistState().catch(() => {});
+      return;
+    }
+
+    // Add +1ms cushion for CLOCK_MONOTONIC vs CLOCK_REALTIME sub-ms phase offset,
+    // and re-arm automatically if monotonic timer still fires ahead of wall-clock Date.now().
+    this.expiryTimer = setTimeout(() => {
+      this.expiryTimer = null;
+      if (!this.paused || !this.pauseUntil) return;
+      if (Date.parse(this.pauseUntil) <= Date.now()) {
+        this.paused = false;
+        this.pauseUntil = null;
+        this.releaseAllWaiters();
+        this.notifyStateListeners();
+        void this.persistState().catch(() => {});
+      } else {
+        this.scheduleExpiryTimer();
+      }
+    }, Math.max(1, remainingMs + 1));
+    this.expiryTimer.unref?.();
+  }
+
   private applyInternalState(
     nextPaused: boolean,
     nextPauseUntil: string | null,
@@ -175,18 +210,7 @@ export class OllamaPauseController {
     if (!this.paused) {
       this.releaseAllWaiters();
     } else if (this.pauseUntil) {
-      const delayMs = Math.max(1, Date.parse(this.pauseUntil) - Date.now());
-      this.expiryTimer = setTimeout(() => {
-        this.expiryTimer = null;
-        if (this.paused && this.pauseUntil && Date.parse(this.pauseUntil) <= Date.now()) {
-          this.paused = false;
-          this.pauseUntil = null;
-          this.releaseAllWaiters();
-          this.notifyStateListeners();
-          void this.persistState().catch(() => {});
-        }
-      }, delayMs);
-      this.expiryTimer.unref?.();
+      this.scheduleExpiryTimer();
     }
 
     if (prevPaused !== this.paused) {

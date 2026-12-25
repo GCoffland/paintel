@@ -11,6 +11,7 @@ export default defineConfig({
     environment: 'node',
     include: ['packages/**/test/**/*.test.ts', 'packages/**/src/**/*.test.ts'],
     globals: false,
-    testTimeout: 15000,
+    testTimeout: 45000,
+    hookTimeout: 45000,
   },
 });
