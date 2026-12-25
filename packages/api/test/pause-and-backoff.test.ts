@@ -11,31 +11,32 @@ import {
   evaluateSourceFailureBackoff,
 } from '../src/workers/source-backoff.js';
 import { WorkerScheduler } from '../src/workers/scheduler.js';
+import { createPgliteTestPool } from './helpers/pglite-db.js';
 
 describe('Startup migrations, OllamaPauseController & 24h exponential source backoff', () => {
   it('runs idempotent startup migrations for system_settings and nullable sources.poll_interval_mins + first_failing_at', async () => {
-    const executed: Array<{ text: string; values?: unknown[] }> = [];
-    const pool: DbPoolLike = {
-      async query(text: string, values?: unknown[]) {
-        assertValidParameterizedSql(text, values ?? []);
-        executed.push({ text, values });
-        return { rows: [], rowCount: 0 };
-      },
-      async connect() {
-        throw new Error('not used');
-      },
-      async end() {},
-    };
+    const pool = await createPgliteTestPool();
+    try {
+      await runStartupMigrations(pool);
+      const settingsRes = await pool.query<{ value_json: number }>(
+        `SELECT value_json FROM system_settings WHERE key = $1::text`,
+        ['default_poll_interval_mins']
+      );
+      expect(settingsRes.rows[0]?.value_json).toBe(180);
 
-    await runStartupMigrations(pool);
-
-    const joined = executed.map((q) => q.text).join('\n');
-    expect(joined).toContain('CREATE TABLE IF NOT EXISTS system_settings');
-    const seedQuery = executed.find((q) => q.text.includes('INSERT INTO system_settings'));
-    expect(seedQuery?.values).toEqual(['default_poll_interval_mins', '180']);
-    expect(joined).toContain('ALTER TABLE sources ALTER COLUMN poll_interval_mins DROP NOT NULL');
-    expect(joined).toContain('ALTER TABLE sources ALTER COLUMN poll_interval_mins SET DEFAULT NULL');
-    expect(joined).toContain('ALTER TABLE sources ADD COLUMN IF NOT EXISTS first_failing_at TIMESTAMPTZ');
+      const colsRes = await pool.query<{ column_name: string; is_nullable: string }>(
+        `SELECT column_name, is_nullable
+         FROM information_schema.columns
+         WHERE table_name = 'sources'
+           AND column_name = ANY($1::text[])`,
+        [['poll_interval_mins', 'first_failing_at']]
+      );
+      const byName = new Map(colsRes.rows.map((r) => [r.column_name, r.is_nullable]));
+      expect(byName.get('poll_interval_mins')).toBe('YES');
+      expect(byName.get('first_failing_at')).toBe('YES');
+    } finally {
+      await pool.end();
+    }
   });
 
   it('holds outgoing Ollama /api/chat and /api/embed calls on an async latch without sending keep_alive: 0, persists state, and auto-resumes on manual resume or pause_until expiry', async () => {

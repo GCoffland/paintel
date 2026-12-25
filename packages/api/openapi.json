@@ -442,81 +442,6 @@
         }
       }
     },
-    "/api/settings": {
-      "get": {
-        "summary": "Read global paintel system settings (default_poll_interval_mins)",
-        "tags": [
-          "system"
-        ],
-        "responses": {
-          "200": {
-            "description": "Default Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "default_poll_interval_mins"
-                  ],
-                  "properties": {
-                    "default_poll_interval_mins": {
-                      "minimum": 1,
-                      "maximum": 10080,
-                      "type": "integer"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      },
-      "patch": {
-        "summary": "Update global paintel system settings (default_poll_interval_mins)",
-        "tags": [
-          "system"
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "default_poll_interval_mins": {
-                    "minimum": 1,
-                    "maximum": 10080,
-                    "type": "integer"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Default Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "default_poll_interval_mins"
-                  ],
-                  "properties": {
-                    "default_poll_interval_mins": {
-                      "minimum": 1,
-                      "maximum": 10080,
-                      "type": "integer"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/health/logs": {
       "get": {
         "summary": "Recent pipeline_logs entries with optional stage filter and joined source URL",
@@ -805,6 +730,81 @@
                           }
                         }
                       }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/settings": {
+      "get": {
+        "summary": "Read global paintel system settings (default_poll_interval_mins)",
+        "tags": [
+          "system"
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "default_poll_interval_mins"
+                  ],
+                  "properties": {
+                    "default_poll_interval_mins": {
+                      "minimum": 1,
+                      "maximum": 10080,
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "summary": "Update global paintel system settings (default_poll_interval_mins)",
+        "tags": [
+          "system"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "default_poll_interval_mins": {
+                    "minimum": 1,
+                    "maximum": 10080,
+                    "type": "integer"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "default_poll_interval_mins"
+                  ],
+                  "properties": {
+                    "default_poll_interval_mins": {
+                      "minimum": 1,
+                      "maximum": 10080,
+                      "type": "integer"
                     }
                   }
                 }
@@ -5445,6 +5445,79 @@
         }
       }
     },
+    "/api/sources/{id}/poll": {
+      "post": {
+        "summary": "Enqueue an immediate poll for a single source without polling all sources",
+        "tags": [
+          "sources",
+          "jobs"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "accepted",
+                    "job",
+                    "message"
+                  ],
+                  "properties": {
+                    "accepted": {
+                      "type": "boolean"
+                    },
+                    "job": {
+                      "type": "string"
+                    },
+                    "job_id": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/jobs": {
       "get": {
         "summary": "List active, queued, and last 15 completed or cancelled background jobs",
@@ -6007,79 +6080,6 @@
                     },
                     "aborted_running": {
                       "type": "number"
-                    },
-                    "message": {
-                      "type": "string"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/sources/{id}/poll": {
-      "post": {
-        "summary": "Enqueue an immediate poll for a single source without polling all sources",
-        "tags": [
-          "sources",
-          "jobs"
-        ],
-        "parameters": [
-          {
-            "schema": {
-              "minimum": 1,
-              "type": "integer"
-            },
-            "in": "path",
-            "name": "id",
-            "required": true
-          }
-        ],
-        "responses": {
-          "202": {
-            "description": "Default Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "accepted",
-                    "job",
-                    "message"
-                  ],
-                  "properties": {
-                    "accepted": {
-                      "type": "boolean"
-                    },
-                    "job": {
-                      "type": "string"
-                    },
-                    "job_id": {
-                      "type": "string"
-                    },
-                    "message": {
-                      "type": "string"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Default Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "error",
-                    "message"
-                  ],
-                  "properties": {
-                    "error": {
-                      "type": "string"
                     },
                     "message": {
                       "type": "string"

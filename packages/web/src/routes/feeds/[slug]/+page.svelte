@@ -10,9 +10,10 @@
   import FunnelAndFeedBuilder from '$lib/components/FunnelAndFeedBuilder.svelte';
   import ItemCard from '$lib/components/ItemCard.svelte';
   import {
-    isLikedReaction,
-    shouldRemoveCardFromFilterOnReaction,
-  } from '$lib/ui-helpers.js';
+    applyReactionToStreamState,
+    restoreUndoInStreamState,
+    type UndoActionSnapshot,
+  } from '$lib/stream-state.js';
   import {
     buildStreamFilterHref,
     resolveActiveFeedSlug,
@@ -35,17 +36,8 @@
     hasMore: boolean;
   }
 
-  interface UndoActionState {
-    key: string;
-    item: FeedItemCard;
-    index: number;
-    previousReaction: FeedItemCard['reaction'];
-    previousDismissed: boolean;
-    label: string;
-  }
-
   let localStream = $state<LocalStreamOverride | null>(null);
-  let undoState = $state<UndoActionState | null>(null);
+  let undoState = $state<UndoActionSnapshot<FeedItemCard> | null>(null);
   let undoTimer: ReturnType<typeof setTimeout> | null = null;
   let streamLoading = $state(false);
   let dismissingPage = $state(false);
@@ -70,7 +62,7 @@
       : (data.initialStream?.counts ?? { unseen: 0, liked: 0, all: 0 })
   );
 
-  const activeUndo = $derived<UndoActionState | null>(
+  const activeUndo = $derived<UndoActionSnapshot<FeedItemCard> | null>(
     undoState && undoState.key === activeStreamKey ? undoState : null
   );
 
@@ -113,38 +105,7 @@
     };
   }
 
-  function computeAdjustedCounts(
-    prevCounts: FeedFilterCounts,
-    oldReaction: FeedItemCard['reaction'],
-    oldDismissed: boolean,
-    newReaction: FeedItemCard['reaction'],
-    newDismissed: boolean
-  ): FeedFilterCounts {
-    const wasUnseen = oldReaction === null && !oldDismissed;
-    const isNowUnseen = newReaction === null && !newDismissed;
-    const wasLiked = isLikedReaction(oldReaction);
-    const isNowLiked = isLikedReaction(newReaction);
-    const wasInAll = !oldDismissed && oldReaction !== 'dislike' && oldReaction !== 'veto';
-    const isNowInAll = !newDismissed && newReaction !== 'dislike' && newReaction !== 'veto';
-
-    return {
-      unseen: Math.max(0, prevCounts.unseen + (isNowUnseen ? 1 : 0) - (wasUnseen ? 1 : 0)),
-      liked: Math.max(0, prevCounts.liked + (isNowLiked ? 1 : 0) - (wasLiked ? 1 : 0)),
-      all: Math.max(0, prevCounts.all + (isNowInAll ? 1 : 0) - (wasInAll ? 1 : 0)),
-    };
-  }
-
-  function describeReactionVerb(r: ReactionInput): string {
-    if (r === 'love') return 'marked ❤️ Loved';
-    if (r === 'like') return 'marked 👍 Liked';
-    if (r === 'nudge') return 'marked ✨ Kinda into it';
-    if (r === 'dislike') return 'marked 👎 Disliked';
-    if (r === 'veto') return 'marked 🚫 Vetoed';
-    if (r === 'dismiss') return '✓ Dismissed';
-    return 'updated';
-  }
-
-  function setInlineUndo(next: UndoActionState | null) {
+  function setInlineUndo(next: UndoActionSnapshot<FeedItemCard> | null) {
     if (undoTimer) {
       clearTimeout(undoTimer);
       undoTimer = null;
@@ -185,50 +146,19 @@
   }
 
   async function handleReact(itemId: number, reaction: ReactionInput) {
-    const idx = items.findIndex((it) => it.id === itemId);
-    const existingItem = idx >= 0 ? items[idx] : null;
-    const prevReaction = existingItem?.reaction ?? null;
-    const prevDismissed = existingItem?.is_dismissed ?? false;
-
     const res = await client.reactToItem(data.feedSlug, itemId, reaction);
-    const nextCounts = computeAdjustedCounts(
+    const transition = applyReactionToStreamState({
+      items,
       counts,
-      prevReaction,
-      prevDismissed,
-      res.reaction,
-      res.is_dismissed
-    );
-
-    const shouldRemove = shouldRemoveCardFromFilterOnReaction(
       activeFilter,
-      res.reaction,
-      res.is_dismissed
-    );
-
-    if (shouldRemove && existingItem) {
-      commitStreamItems(
-        items.filter((it) => it.id !== itemId),
-        { counts: nextCounts }
-      );
-      setInlineUndo({
-        key: activeStreamKey,
-        item: existingItem,
-        index: idx,
-        previousReaction: prevReaction,
-        previousDismissed: prevDismissed,
-        label: describeReactionVerb(reaction),
-      });
-    } else {
-      setInlineUndo(null);
-      commitStreamItems(
-        items.map((it) =>
-          it.id === itemId
-            ? { ...it, reaction: res.reaction, is_dismissed: res.is_dismissed }
-            : it
-        ),
-        { counts: nextCounts }
-      );
-    }
+      streamKey: activeStreamKey,
+      itemId,
+      inputReaction: reaction,
+      newReaction: res.reaction,
+      newDismissed: res.is_dismissed,
+    });
+    commitStreamItems(transition.items, { counts: transition.counts });
+    setInlineUndo(transition.undoEntry);
     void invalidate('paintel:feeds');
   }
 
@@ -241,17 +171,13 @@
       ? 'dismiss'
       : snapshot.previousReaction ?? 'clear';
     const res = await client.reactToItem(data.feedSlug, snapshot.item.id, restoreInput);
+    const nextList = restoreUndoInStreamState(
+      items,
+      snapshot,
+      res.reaction,
+      res.is_dismissed
+    );
 
-    const restoredCard: FeedItemCard = {
-      ...snapshot.item,
-      reaction: res.reaction,
-      is_dismissed: res.is_dismissed,
-    };
-    const nextList = [...items];
-    const insertAt = Math.min(Math.max(0, snapshot.index), nextList.length);
-    nextList.splice(insertAt, 0, restoredCard);
-
-    // Refresh authoritative counts cleanly
     const fresh = await client
       .getFeedItems(data.feedSlug, {
         filter: activeFilter,

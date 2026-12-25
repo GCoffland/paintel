@@ -28,6 +28,9 @@
     "sharp": "^0.33.5"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.4",
+    "@electric-sql/pglite-pgvector": "^0.2.0",
+    "@electric-sql/pglite-postgis": "^0.3.4",
     "@types/luxon": "^3.4.2",
     "@types/pg": "^8.11.11"
   }

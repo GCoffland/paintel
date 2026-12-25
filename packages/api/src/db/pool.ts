@@ -1,5 +1,6 @@
 import * as pgNS from 'pg';
 import type { PipelineStage } from '@paintel/shared';
+import { runMigrations } from './migrations.js';
 
 const pgResolved =
   (pgNS as unknown as { default?: typeof pgNS }).default ?? pgNS;
@@ -45,30 +46,14 @@ const REQUIRED_TABLES = [
   'rule_verifications',
   'pipeline_logs',
   'system_settings',
+  'schema_migrations',
 ] as const;
 
 /**
- * Runs idempotent startup schema migrations owned by `paintel_user` (zero superuser privileges required):
- * 1. `system_settings` key-value JSONB table seeded with `default_poll_interval_mins = 180`
- * 2. Nullable `sources.poll_interval_mins` (`NULL` = Follow Global Default) + `sources.first_failing_at`
+ * Runs ordered, versioned, non-destructive SQL migrations from `packages/api/migrations/`.
  */
 export async function runStartupMigrations(pool: DbPoolLike): Promise<void> {
-  await pool.query(
-    `CREATE TABLE IF NOT EXISTS system_settings (
-       key VARCHAR(64) PRIMARY KEY,
-       value_json JSONB NOT NULL,
-       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-     )`
-  );
-  await pool.query(
-    `INSERT INTO system_settings (key, value_json, updated_at)
-     VALUES ($1::text, $2::jsonb, NOW())
-     ON CONFLICT (key) DO NOTHING`,
-    ['default_poll_interval_mins', JSON.stringify(DEFAULT_POLL_INTERVAL_MINS)]
-  );
-  await pool.query(`ALTER TABLE sources ALTER COLUMN poll_interval_mins DROP NOT NULL`);
-  await pool.query(`ALTER TABLE sources ALTER COLUMN poll_interval_mins SET DEFAULT NULL`);
-  await pool.query(`ALTER TABLE sources ADD COLUMN IF NOT EXISTS first_failing_at TIMESTAMPTZ`);
+  await runMigrations(pool);
 }
 
 export async function readSystemSettingJson<T>(

@@ -151,6 +151,60 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/health/logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Recent pipeline_logs entries with optional stage filter and joined source URL */
+        get: {
+            parameters: {
+                query?: {
+                    stage?: "scout" | "scrape" | "miniflux" | "ical" | "one_hop" | "extract" | "geocode" | "image_hash" | "embed" | "rules" | "alerts" | "sync" | "gc";
+                    limit?: number;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Default Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            stage: ("scout" | "scrape" | "miniflux" | "ical" | "one_hop" | "extract" | "geocode" | "image_hash" | "embed" | "rules" | "alerts" | "sync" | "gc") | null;
+                            logs: {
+                                id: number;
+                                created_at: string;
+                                stage: string;
+                                level: string;
+                                source_id: number | null;
+                                source_name: string | null;
+                                source_url: string | null;
+                                items_in: number;
+                                items_out: number;
+                                duration_ms: number | null;
+                                message: string;
+                            }[];
+                        };
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings": {
         parameters: {
             query?: never;
@@ -215,60 +269,6 @@ export interface paths {
                 };
             };
         };
-        trace?: never;
-    };
-    "/api/health/logs": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Recent pipeline_logs entries with optional stage filter and joined source URL */
-        get: {
-            parameters: {
-                query?: {
-                    stage?: "scout" | "scrape" | "miniflux" | "ical" | "one_hop" | "extract" | "geocode" | "image_hash" | "embed" | "rules" | "alerts" | "sync" | "gc";
-                    limit?: number;
-                };
-                header?: never;
-                path?: never;
-                cookie?: never;
-            };
-            requestBody?: never;
-            responses: {
-                /** @description Default Response */
-                200: {
-                    headers: {
-                        [name: string]: unknown;
-                    };
-                    content: {
-                        "application/json": {
-                            stage: ("scout" | "scrape" | "miniflux" | "ical" | "one_hop" | "extract" | "geocode" | "image_hash" | "embed" | "rules" | "alerts" | "sync" | "gc") | null;
-                            logs: {
-                                id: number;
-                                created_at: string;
-                                stage: string;
-                                level: string;
-                                source_id: number | null;
-                                source_name: string | null;
-                                source_url: string | null;
-                                items_in: number;
-                                items_out: number;
-                                duration_ms: number | null;
-                                message: string;
-                            }[];
-                        };
-                    };
-                };
-            };
-        };
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
         trace?: never;
     };
     "/api/feeds": {
@@ -1703,6 +1703,61 @@ export interface paths {
         };
         trace?: never;
     };
+    "/api/sources/{id}/poll": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Enqueue an immediate poll for a single source without polling all sources */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: number;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Default Response */
+                202: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            accepted: boolean;
+                            job: string;
+                            job_id?: string;
+                            message: string;
+                        };
+                    };
+                };
+                /** @description Default Response */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: string;
+                            message: string;
+                        };
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/jobs": {
         parameters: {
             query?: never;
@@ -1853,61 +1908,6 @@ export interface paths {
                             ok: boolean;
                             cancelled_queued: number;
                             aborted_running: number;
-                            message: string;
-                        };
-                    };
-                };
-            };
-        };
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/sources/{id}/poll": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Enqueue an immediate poll for a single source without polling all sources */
-        post: {
-            parameters: {
-                query?: never;
-                header?: never;
-                path: {
-                    id: number;
-                };
-                cookie?: never;
-            };
-            requestBody?: never;
-            responses: {
-                /** @description Default Response */
-                202: {
-                    headers: {
-                        [name: string]: unknown;
-                    };
-                    content: {
-                        "application/json": {
-                            accepted: boolean;
-                            job: string;
-                            job_id?: string;
-                            message: string;
-                        };
-                    };
-                };
-                /** @description Default Response */
-                404: {
-                    headers: {
-                        [name: string]: unknown;
-                    };
-                    content: {
-                        "application/json": {
-                            error: string;
                             message: string;
                         };
                     };

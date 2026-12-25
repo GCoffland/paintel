@@ -163,9 +163,17 @@ delete pkg.devDependencies;
 fs.writeFileSync(dstPath, JSON.stringify(pkg, null, 2) + '\n');
 EOF
 
-rm -rf "${STAGE_API}/opt/paintel-api/dist" "${STAGE_API}/opt/paintel-api/node_modules"
+rm -rf "${STAGE_API}/opt/paintel-api/dist" \
+       "${STAGE_API}/opt/paintel-api/migrations" \
+       "${STAGE_API}/opt/paintel-api/node_modules"
 cp -a "${REPO_ROOT}/packages/api/dist" "${STAGE_API}/opt/paintel-api/dist"
+cp -a "${REPO_ROOT}/packages/api/migrations" "${STAGE_API}/opt/paintel-api/migrations"
 cp -a "${API_DEPS_WORK}/node_modules" "${STAGE_API}/opt/paintel-api/node_modules"
+
+if [ ! -f "${STAGE_API}/opt/paintel-api/migrations/001_baseline.sql" ]; then
+  echo "[build-deb] ERROR: /opt/paintel-api/migrations/001_baseline.sql missing from staged package!" >&2
+  exit 1
+fi
 
 # Assert @paintel/shared is a real directory (not a symlink) and linux-x64 sharp exists
 if [ -L "${STAGE_API}/opt/paintel-api/node_modules/@paintel/shared" ]; then

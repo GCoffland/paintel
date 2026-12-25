@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import { describe, it, expect } from 'vitest';
@@ -546,13 +546,12 @@ describe('paintel-api Fastify OpenAPI 3.1 Server & Endpoints', () => {
     expect(executedQueries.length).toBeGreaterThanOrEqual(8);
     await app.close();
 
-    // Static audit of every SQL positional placeholder $N across all backend SQL files
-    const sqlSourceFiles = [
-      '../src/app.ts',
-      '../src/workers/pipeline.ts',
-      '../src/services/geocoder/geocoder-service.ts',
-      '../src/db/pool.ts',
-    ];
+    // Static audit of every SQL positional placeholder $N across ALL backend .ts files in packages/api/src/
+    const srcRoot = resolve(import.meta.dirname, '../src');
+    const sqlSourceFiles = (readdirSync(srcRoot, { recursive: true }) as string[])
+      .filter((p) => p.endsWith('.ts') && !p.endsWith('feed-sql.ts'))
+      .map((p) => `../src/${p}`);
+    expect(sqlSourceFiles.length).toBeGreaterThanOrEqual(20);
     for (const relPath of sqlSourceFiles) {
       const absPath = resolve(import.meta.dirname, relPath);
       const src = readFileSync(absPath, 'utf8');
