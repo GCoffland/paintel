@@ -215,6 +215,10 @@ export class JobManager {
     this.durableHandlers.set(kind, handler);
   }
 
+  public hasDurableHandler(kind: JobType | string): boolean {
+    return this.durableHandlers.has(kind);
+  }
+
   private trackWrite(work: Promise<unknown>): void {
     const p = work.then(
       () => undefined,

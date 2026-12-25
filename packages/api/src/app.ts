@@ -36,6 +36,7 @@ export interface BuildApiAppOptions {
   config: ApiConfig;
   pool?: DbPoolLike;
   updater?: SystemUpdaterService;
+  getMigrationError?: () => string | null;
 }
 
 export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyInstance> {
@@ -50,6 +51,7 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
     new SystemUpdaterService({
       aptRepoUrl: config.aptRepoUrl || undefined,
     });
+  const getMigrationError = options.getMigrationError ?? (() => null);
 
   const app = Fastify({
     logger: config.logLevel === 'silent' ? false : { level: config.logLevel },
@@ -99,7 +101,7 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
       info: {
         title: 'paintel-api',
         description: 'Personal World-Model & Standing-Query Engine REST API',
-        version: '0.1.7',
+        version: '0.1.8',
       },
       components: {
         securitySchemes: {
@@ -150,6 +152,7 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
     repos: pipeline.repos,
     pipeline,
     updater,
+    getMigrationError,
   };
 
   registerHealthRoutes(routeCtx);

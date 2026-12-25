@@ -10,21 +10,46 @@ async function main(): Promise<void> {
   const config = loadApiConfig(process.env);
   const pool = createDbPool(config.databaseUrl);
 
-  try {
-    await runStartupMigrations(pool);
-    const schemaCheck = await verifyLiveSchemaNonDestructive(pool);
-    if (!schemaCheck.ok) {
-      console.warn(
-        `[paintel-api] Warning: live database schema check reported missing tables=[${schemaCheck.missingTables.join(',')}] match_items_for_tag=${schemaCheck.hasMatchItemsFn}`
-      );
-    }
-  } catch (err) {
-    console.warn(
-      `[paintel-api] Database not yet reachable at startup (${(err as Error).message}); continuing boot`
-    );
-  }
+  let migrationError: string | null = null;
+  let migrationsCompleted = false;
+  let retryInFlight: Promise<void> | null = null;
 
-  const app = await buildApiApp({ config, pool });
+  const attemptMigrations = async (): Promise<void> => {
+    if (migrationsCompleted) return;
+    if (retryInFlight) return retryInFlight;
+    retryInFlight = (async () => {
+      try {
+        await runStartupMigrations(pool);
+        const schemaCheck = await verifyLiveSchemaNonDestructive(pool);
+        if (!schemaCheck.ok) {
+          migrationError = `Missing tables=[${schemaCheck.missingTables.join(',')}] match_items_for_tag=${schemaCheck.hasMatchItemsFn}`;
+          console.error(`[paintel-api] Database schema verification failed: ${migrationError}`);
+          return;
+        }
+        migrationError = null;
+        migrationsCompleted = true;
+      } catch (err) {
+        migrationError = (err as Error).message;
+        console.error(`[paintel-api] Database startup migration failed: ${migrationError}`);
+      } finally {
+        retryInFlight = null;
+      }
+    })();
+    return retryInFlight;
+  };
+
+  await attemptMigrations();
+
+  const app = await buildApiApp({
+    config,
+    pool,
+    getMigrationError: () => {
+      if (!migrationsCompleted && !retryInFlight) {
+        void attemptMigrations();
+      }
+      return migrationError;
+    },
+  });
 
   void app.pipeline
     .selfHealFeedCenterCoords()

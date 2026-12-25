@@ -132,6 +132,64 @@ export class SourcesRepository {
   }) {
     const extractionMode: SourceExtractionMode = params.extractionMode ?? 'llm_extract';
     const defaultEntityType: SourceDefaultEntityType = params.defaultEntityType ?? 'article';
+
+    if (params.minifluxFeedId !== null) {
+      const existingByMf = await this.pool.query<{ id: number; url: string }>(
+        `SELECT id, url FROM sources WHERE miniflux_feed_id = $1::bigint LIMIT 1`,
+        [params.minifluxFeedId]
+      );
+      if (existingByMf.rows.length > 0 && existingByMf.rows[0].url !== params.url) {
+        const conflictUrl = await this.pool.query<{ id: number }>(
+          `SELECT id FROM sources WHERE url = $1::text LIMIT 1`,
+          [params.url]
+        );
+        if (conflictUrl.rows.length > 0) {
+          await this.pool.query(
+            `UPDATE sources SET miniflux_feed_id = NULL WHERE id = $1::int`,
+            [existingByMf.rows[0].id]
+          );
+        } else {
+          const moved = await this.pool.query(
+            `UPDATE sources SET
+               name = $2::text,
+               url = $3::text,
+               source_type = $4::text,
+               auto_tags = $5::text[],
+               timezone_hint = $6::text,
+               region_hint = $7::text,
+               default_coords = CASE WHEN $8::text IS NOT NULL THEN ST_GeogFromText($8::text)::geography ELSE NULL::geography END,
+               poll_interval_mins = $9::int,
+               extraction_mode = $10::text,
+               default_entity_type = $11::text,
+               status = 'active',
+               reject_reason = NULL,
+               consecutive_failures = 0,
+               first_failing_at = NULL
+             WHERE id = $1::int
+             RETURNING *,
+               CASE WHEN default_coords IS NOT NULL THEN ST_Y(default_coords::geometry) ELSE NULL END AS default_lat,
+               CASE WHEN default_coords IS NOT NULL THEN ST_X(default_coords::geometry) ELSE NULL END AS default_lng`,
+            [
+              existingByMf.rows[0].id,
+              params.name,
+              params.url,
+              params.sourceType,
+              params.autoTags,
+              params.timezoneHint,
+              params.regionHint,
+              params.defaultCoordsWkt,
+              params.pollIntervalMins,
+              extractionMode,
+              defaultEntityType,
+            ]
+          );
+          if (moved.rows[0]) {
+            return mapSourceApiRow(moved.rows[0]);
+          }
+        }
+      }
+    }
+
     const res = await this.pool.query(
       `INSERT INTO sources (
          name, url, source_type, miniflux_feed_id, status, auto_tags,

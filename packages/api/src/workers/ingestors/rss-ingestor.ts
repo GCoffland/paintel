@@ -39,7 +39,7 @@ function pickBestRssImage(entry: MinifluxEntry, baseUrl: string): string | null 
     /^image\/(jpeg|png|webp|gif|avif)$/i.test(enc.mime_type ?? '')
   )?.url;
   if (enclosureImg) {
-    return canonicalizeUrl(enclosureImg, baseUrl) ?? enclosureImg;
+    return canonicalizeUrl(enclosureImg, baseUrl);
   }
   const html = entry.content ?? '';
   const imgMatch = /<img\b[^>]*?\bsrc=["']([^"']+)["']/i.exec(html);

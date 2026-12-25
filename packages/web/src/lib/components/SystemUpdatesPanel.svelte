@@ -106,6 +106,9 @@
           }
         }
       }
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('paintel:updates-changed'));
+      }
     } finally {
       if (!silent) checking = false;
     }

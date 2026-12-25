@@ -3,7 +3,7 @@
   "info": {
     "title": "paintel-api",
     "description": "Personal World-Model & Standing-Query Engine REST API",
-    "version": "0.1.7"
+    "version": "0.1.8"
   },
   "components": {
     "securitySchemes": {

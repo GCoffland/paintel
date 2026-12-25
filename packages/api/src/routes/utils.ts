@@ -23,6 +23,7 @@ export interface RouteContext {
   readonly repos: Repositories;
   readonly pipeline: PipelineEngine;
   readonly updater: SystemUpdaterService;
+  readonly getMigrationError: () => string | null;
 }
 
 export function safeStr(val: unknown): string {

@@ -21,9 +21,7 @@
   let availableUpdatesCount = $state(0);
   let checkedLayoutUpdates = $state(false);
 
-  $effect(() => {
-    if (checkedLayoutUpdates) return;
-    checkedLayoutUpdates = true;
+  function refreshLayoutUpdateBadge() {
     void Promise.allSettled([
       client.getSystemUpdates(false),
       client.getWebUpdates(false),
@@ -33,6 +31,19 @@
         fRes.status === 'fulfilled' ? fRes.value.frontend : null
       );
     });
+  }
+
+  $effect(() => {
+    if (!checkedLayoutUpdates) {
+      checkedLayoutUpdates = true;
+      refreshLayoutUpdateBadge();
+    }
+    if (typeof window === 'undefined') return;
+    const onChanged = () => refreshLayoutUpdateBadge();
+    window.addEventListener('paintel:updates-changed', onChanged);
+    return () => {
+      window.removeEventListener('paintel:updates-changed', onChanged);
+    };
   });
 
   // Sync local override whenever layout load data updates

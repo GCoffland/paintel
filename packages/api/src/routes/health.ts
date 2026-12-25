@@ -10,7 +10,7 @@ import {
 import { probeHttpService, type RouteContext } from './utils.js';
 
 export function registerHealthRoutes(ctx: RouteContext): void {
-  const { app, config, pool, repos, pipeline } = ctx;
+  const { app, config, pool, repos, pipeline, getMigrationError } = ctx;
 
   app.get('/openapi.json', { schema: { hide: true } }, async (_req, reply) => {
     return reply.send(app.swagger());
@@ -31,7 +31,13 @@ export function registerHealthRoutes(ctx: RouteContext): void {
       let pgDetail = 'ok';
       try {
         await pool.query('SELECT 1 AS ok');
-        pgOk = true;
+        const migErr = getMigrationError();
+        if (migErr) {
+          pgOk = false;
+          pgDetail = `Migration error: ${migErr}`;
+        } else {
+          pgOk = true;
+        }
       } catch (err) {
         pgDetail = (err as Error).message;
       }
@@ -80,16 +86,21 @@ export function registerHealthRoutes(ctx: RouteContext): void {
       let pendingStubs = 0;
 
       if (pgOk) {
-        const metrics = await repos.logs.getHealthMetrics24h();
-        funnelRows = metrics.funnelRows;
-        errorRows = metrics.recentErrors;
-        pendingNullEmbeddings = metrics.pendingNullEmbeddings;
-        pendingStubs = metrics.pendingStubs;
+        try {
+          const metrics = await repos.logs.getHealthMetrics24h();
+          funnelRows = metrics.funnelRows;
+          errorRows = metrics.recentErrors;
+          pendingNullEmbeddings = metrics.pendingNullEmbeddings;
+          pendingStubs = metrics.pendingStubs;
+        } catch (err) {
+          pgOk = false;
+          pgDetail = `Schema query error: ${(err as Error).message}`;
+        }
       }
 
       return {
         status: pgOk && ollamaOk ? ('ok' as const) : ('degraded' as const),
-        version: '0.1.7',
+        version: '0.1.8',
         timestamp: new Date().toISOString(),
         ollama_pause: pipeline.ollamaPause.getState(),
         services: {

@@ -130,6 +130,43 @@ export class PipelineEngine implements WorkerDeps {
       }
       return { summary: await pollSingleRssSourceInternal(this, src, ctx) };
     });
+    this.jobs.registerDurableHandler('poll_all', async (row, ctx) => {
+      const forceAll = Boolean(row.payload?.forceAll);
+      const includeReconcile = Boolean(row.payload?.includeReconcile);
+      const count = await this.runPollAllSourcesInternal({ forceAll, includeReconcile }, ctx);
+      return {
+        summary: `Polled ${count} source${count === 1 ? '' : 's'}${includeReconcile ? ' + RSS/embeddings reconciled' : ''}`,
+      };
+    });
+    this.jobs.registerDurableHandler('tag_backfill', async (row, ctx) => {
+      const slug = typeof row.payload?.slug === 'string' ? row.payload.slug : '';
+      if (!slug) return { summary: 'Skipped recovered tag_backfill without slug' };
+      const tagRes = await this.pool.query<{
+        slug: string;
+        name: string;
+        definition: string;
+        emb_text: string | null;
+      }>(
+        `SELECT slug, name, definition, tag_embedding::text AS emb_text
+         FROM tags WHERE slug = $1::text`,
+        [slug]
+      );
+      const t = tagRes.rows[0];
+      if (!t || !t.emb_text) {
+        return { summary: `Tag #${slug} missing or awaiting embedding` };
+      }
+      const summary = await backfillTagRetroactiveInternal(
+        this,
+        {
+          slug: t.slug,
+          name: t.name,
+          definition: t.definition,
+          embeddingLiteral: t.emb_text,
+        },
+        ctx
+      );
+      return { summary };
+    });
   }
 
   public async recoverOrphanedJobs(): Promise<{ requeued: number; failed: number }> {
@@ -440,13 +477,76 @@ export class PipelineEngine implements WorkerDeps {
     return this.enqueueAutonomousScout().promise;
   }
 
+  private async runPollAllSourcesInternal(
+    options: { forceAll: boolean; includeReconcile: boolean },
+    ctx: JobExecutionContext
+  ): Promise<number> {
+    const { forceAll, includeReconcile } = options;
+    const batchLimit = forceAll ? 25 : 3;
+    let preSyncedFeeds = false;
+    if (includeReconcile) {
+      try {
+        await syncMinifluxFeedListInternal(this, ctx);
+        preSyncedFeeds = true;
+      } catch (err) {
+        if (isAbortError(err)) throw err;
+        await this.repos.logs.insertLog({
+          stage: 'miniflux',
+          level: 'warn',
+          message: `Miniflux feed-list sync skipped during poll: ${(err as Error).message}`,
+        });
+      }
+    }
+
+    const globalDefaultMins = await this.getGlobalDefaultPollIntervalMins();
+    const dueSources = await this.repos.sources.listDueScrapeAndIcalSources({
+      forceAll,
+      batchLimit,
+      globalDefaultMins,
+    });
+
+    ctx.update({
+      progress_current: 0,
+      progress_total: dueSources.length,
+      current_step:
+        dueSources.length === 0
+          ? 'No scrape or iCal sources currently due'
+          : `Polling ${dueSources.length} source(s)…`,
+    });
+
+    for (let i = 0; i < dueSources.length; i++) {
+      ctx.throwIfAborted();
+      const src = dueSources[i];
+      src.timezone_hint = normalizeIanaTimezone(src.timezone_hint, 'America/Los_Angeles');
+      ctx.update({
+        label: `${forceAll ? 'Manual poll' : 'Scheduled poll'} (${i + 1}/${dueSources.length}): ${src.name}`,
+        target_url: src.url,
+        progress_current: i + 1,
+        progress_total: dueSources.length,
+      });
+      if (src.source_type === 'ical') {
+        await pollIcalSourceInternal(this, src, ctx);
+      } else if (src.source_type === 'scrape') {
+        await pollScrapeSourceInternal(this, src, ctx);
+      }
+    }
+
+    if (includeReconcile) {
+      ctx.throwIfAborted();
+      await reconcileMinifluxAndSelfHealInternal(this, ctx, {
+        skipFeedListSync: preSyncedFeeds,
+      });
+    }
+
+    return dueSources.length;
+  }
+
   public enqueuePollAllSources(options?: {
     forceAll?: boolean;
     includeReconcile?: boolean;
   }): { jobId: string; promise: Promise<number> } {
     const forceAll = Boolean(options?.forceAll);
     const includeReconcile = Boolean(options?.includeReconcile);
-    const batchLimit = forceAll ? 25 : 3;
 
     return this.jobs.enqueueSafe(
       {
@@ -461,64 +561,10 @@ export class PipelineEngine implements WorkerDeps {
       },
       0,
       async (ctx) => {
-        let preSyncedFeeds = false;
-        if (includeReconcile) {
-          try {
-            await syncMinifluxFeedListInternal(this, ctx);
-            preSyncedFeeds = true;
-          } catch (err) {
-            if (isAbortError(err)) throw err;
-            await this.repos.logs.insertLog({
-              stage: 'miniflux',
-              level: 'warn',
-              message: `Miniflux feed-list sync skipped during poll: ${(err as Error).message}`,
-            });
-          }
-        }
-
-        const globalDefaultMins = await this.getGlobalDefaultPollIntervalMins();
-        const dueSources = await this.repos.sources.listDueScrapeAndIcalSources({
-          forceAll,
-          batchLimit,
-          globalDefaultMins,
-        });
-
-        ctx.update({
-          progress_current: 0,
-          progress_total: dueSources.length,
-          current_step:
-            dueSources.length === 0
-              ? 'No scrape or iCal sources currently due'
-              : `Polling ${dueSources.length} source(s)…`,
-        });
-
-        for (let i = 0; i < dueSources.length; i++) {
-          ctx.throwIfAborted();
-          const src = dueSources[i];
-          src.timezone_hint = normalizeIanaTimezone(src.timezone_hint, 'America/Los_Angeles');
-          ctx.update({
-            label: `${forceAll ? 'Manual poll' : 'Scheduled poll'} (${i + 1}/${dueSources.length}): ${src.name}`,
-            target_url: src.url,
-            progress_current: i + 1,
-            progress_total: dueSources.length,
-          });
-          if (src.source_type === 'ical') {
-            await pollIcalSourceInternal(this, src, ctx);
-          } else if (src.source_type === 'scrape') {
-            await pollScrapeSourceInternal(this, src, ctx);
-          }
-        }
-
-        if (includeReconcile) {
-          ctx.throwIfAborted();
-          await reconcileMinifluxAndSelfHealInternal(this, ctx, {
-            skipFeedListSync: preSyncedFeeds,
-          });
-        }
-
+        const count = await this.runPollAllSourcesInternal({ forceAll, includeReconcile }, ctx);
         return {
-          result: dueSources.length,
-          summary: `Polled ${dueSources.length} source${dueSources.length === 1 ? '' : 's'}${includeReconcile ? ' + RSS/embeddings reconciled' : ''}`,
+          result: count,
+          summary: `Polled ${count} source${count === 1 ? '' : 's'}${includeReconcile ? ' + RSS/embeddings reconciled' : ''}`,
         };
       }
     );

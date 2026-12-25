@@ -1,6 +1,9 @@
 -- =============================================================================
 -- 001_baseline.sql
--- Non-destructive baseline schema for paintel (owned by paintel_user).
+-- Canonical non-destructive baseline schema for paintel (owned by paintel_user).
+-- Matches the Stage-1 production schema (11 baseline tables, indexes, constraints,
+-- and 6-column match_items_for_tag(p_vec, p_limit) signature) so fresh installs,
+-- WASM PGlite contract tests, and live upgrades converge to identical DDL.
 -- Requires `vector` (pgvector >= 0.7.0) and `postgis` extensions pre-enabled.
 -- Contains ZERO DROP/TRUNCATE/ROLE/CREATE EXTENSION statements.
 -- =============================================================================
@@ -15,21 +18,21 @@ CREATE TABLE IF NOT EXISTS tags (
 
 CREATE TABLE IF NOT EXISTS sources (
   id SERIAL PRIMARY KEY,
-  name VARCHAR(200) NOT NULL,
+  name VARCHAR(140) NOT NULL,
   url TEXT NOT NULL UNIQUE,
-  source_type VARCHAR(16) NOT NULL CHECK (source_type IN ('scrape', 'rss', 'ical')),
-  miniflux_feed_id BIGINT,
+  source_type VARCHAR(16) NOT NULL DEFAULT 'scrape' CHECK (source_type IN ('scrape', 'rss', 'ical')),
+  miniflux_feed_id BIGINT UNIQUE,
   status VARCHAR(16) NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'paused', 'rejected')),
   is_verified_hub BOOLEAN NOT NULL DEFAULT FALSE,
   auto_tags TEXT[] NOT NULL DEFAULT '{}'::text[],
   timezone_hint VARCHAR(64) NOT NULL DEFAULT 'UTC',
-  region_hint VARCHAR(160),
+  region_hint TEXT,
   default_coords GEOGRAPHY(POINT, 4326),
-  last_markdown_hash VARCHAR(64),
+  last_markdown_hash TEXT,
   reject_reason TEXT,
   consecutive_failures INT NOT NULL DEFAULT 0,
   empty_polls INT NOT NULL DEFAULT 0,
-  poll_interval_mins INT DEFAULT 180,
+  poll_interval_mins INT NOT NULL DEFAULT 180,
   last_polled_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -42,20 +45,20 @@ CREATE TABLE IF NOT EXISTS geocache (
   formatted_address TEXT,
   coords GEOGRAPHY(POINT, 4326),
   retry_after TIMESTAMPTZ,
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE TABLE IF NOT EXISTS items (
   id BIGSERIAL PRIMARY KEY,
   source_id INT REFERENCES sources(id) ON DELETE SET NULL,
-  url TEXT NOT NULL,
-  url_hash VARCHAR(64) NOT NULL UNIQUE,
-  entity_type VARCHAR(24) NOT NULL CHECK (
+  url TEXT NOT NULL CHECK (url ~* '^https?://'),
+  url_hash TEXT NOT NULL UNIQUE,
+  entity_type VARCHAR(20) NOT NULL CHECK (
     entity_type IN ('event', 'personal', 'listing', 'media', 'discussion', 'article', 'place')
   ),
   title TEXT NOT NULL,
   summary TEXT,
-  image_url TEXT,
+  image_url TEXT CHECK (image_url IS NULL OR image_url ~* '^https?://'),
   image_dhash BIT(64),
   published_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   starts_at TIMESTAMPTZ,
@@ -70,13 +73,13 @@ CREATE TABLE IF NOT EXISTS items (
   location_address TEXT,
   location_coords GEOGRAPHY(POINT, 4326),
   is_remote BOOLEAN NOT NULL DEFAULT FALSE,
-  price NUMERIC(12, 2),
+  price NUMERIC(10, 2),
   is_free BOOLEAN NOT NULL DEFAULT FALSE,
   tags TEXT[] NOT NULL DEFAULT '{}'::text[],
   attributes JSONB NOT NULL DEFAULT '{}'::jsonb,
   raw_text TEXT,
   is_leaf_enriched BOOLEAN NOT NULL DEFAULT FALSE,
-  content_hash VARCHAR(64) NOT NULL,
+  content_hash TEXT NOT NULL,
   embedding halfvec(1024),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   CONSTRAINT chk_event_end_after_start CHECK (
@@ -130,10 +133,10 @@ CREATE INDEX IF NOT EXISTS idx_items_image_dhash_hnsw
   WHERE image_dhash IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS seen_urls (
-  url_hash VARCHAR(64) PRIMARY KEY,
+  url_hash TEXT PRIMARY KEY,
   url TEXT NOT NULL,
   canonical_item_id BIGINT REFERENCES items(id) ON DELETE SET NULL,
-  rss_fingerprint VARCHAR(64),
+  rss_fingerprint TEXT,
   first_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -146,8 +149,8 @@ CREATE INDEX IF NOT EXISTS idx_seen_urls_last_seen
 
 CREATE TABLE IF NOT EXISTS feeds (
   id SERIAL PRIMARY KEY,
-  slug VARCHAR(96) NOT NULL UNIQUE,
-  name VARCHAR(160) NOT NULL,
+  slug VARCHAR(64) NOT NULL UNIQUE,
+  name VARCHAR(120) NOT NULL,
   allowed_types TEXT[] NOT NULL DEFAULT ARRAY['event', 'personal', 'listing', 'media', 'discussion', 'article', 'place']::text[],
   require_all_tags TEXT[] NOT NULL DEFAULT '{}'::text[],
   require_any_tags TEXT[] NOT NULL DEFAULT '{}'::text[],
@@ -155,11 +158,11 @@ CREATE TABLE IF NOT EXISTS feeds (
   require_any_keywords TEXT[] NOT NULL DEFAULT '{}'::text[],
   require_all_keywords TEXT[] NOT NULL DEFAULT '{}'::text[],
   exclude_keywords TEXT[] NOT NULL DEFAULT '{}'::text[],
-  center_name VARCHAR(160),
+  center_name TEXT,
   center_coords GEOGRAPHY(POINT, 4326),
-  radius_miles NUMERIC(8, 2),
+  radius_miles NUMERIC(6, 1),
   include_remote BOOLEAN NOT NULL DEFAULT TRUE,
-  max_price NUMERIC(12, 2),
+  max_price NUMERIC(10, 2),
   allow_unpriced BOOLEAN NOT NULL DEFAULT TRUE,
   only_free BOOLEAN NOT NULL DEFAULT FALSE,
   max_age_days INT DEFAULT 21,
@@ -168,10 +171,9 @@ CREATE TABLE IF NOT EXISTS feeds (
   custom_rules JSONB NOT NULL DEFAULT '[]'::jsonb,
   auto_scout BOOLEAN NOT NULL DEFAULT TRUE,
   push_notify BOOLEAN NOT NULL DEFAULT FALSE,
-  push_min_prob NUMERIC(4, 3) NOT NULL DEFAULT 0.700,
+  push_min_prob NUMERIC(4, 3) NOT NULL DEFAULT 0.700 CHECK (push_min_prob > 0.0 AND push_min_prob < 1.0),
   is_active BOOLEAN NOT NULL DEFAULT TRUE,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE TABLE IF NOT EXISTS feed_taste_prototypes (
@@ -179,9 +181,9 @@ CREATE TABLE IF NOT EXISTS feed_taste_prototypes (
   feed_id INT NOT NULL REFERENCES feeds(id) ON DELETE CASCADE,
   polarity SMALLINT NOT NULL CHECK (polarity IN (-1, 1)),
   vote_count INT NOT NULL DEFAULT 1,
-  evidence_mass DOUBLE PRECISION NOT NULL,
-  max_unit DOUBLE PRECISION NOT NULL,
-  strength DOUBLE PRECISION NOT NULL,
+  evidence_mass REAL NOT NULL CHECK (evidence_mass > 0),
+  max_unit REAL NOT NULL CHECK (max_unit > 0),
+  strength REAL NOT NULL CHECK (strength > 0),
   prototype halfvec(1024) NOT NULL,
   last_reinforced_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -192,10 +194,10 @@ CREATE INDEX IF NOT EXISTS idx_feed_taste_prototypes_feed_polarity
 CREATE TABLE IF NOT EXISTS feed_interactions (
   feed_id INT NOT NULL REFERENCES feeds(id) ON DELETE CASCADE,
   item_id BIGINT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
-  reaction VARCHAR(16) CHECK (reaction IN ('veto', 'dislike', 'nudge', 'like', 'love')),
+  reaction VARCHAR(12) CHECK (reaction IS NULL OR reaction IN ('veto', 'dislike', 'nudge', 'like', 'love')),
   is_dismissed BOOLEAN NOT NULL DEFAULT FALSE,
   notified_at TIMESTAMPTZ,
-  notified_price NUMERIC(12, 2),
+  notified_price NUMERIC(10, 2),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   PRIMARY KEY (feed_id, item_id)
 );
@@ -215,39 +217,46 @@ CREATE INDEX IF NOT EXISTS idx_bookmarks_folder_created
 
 CREATE TABLE IF NOT EXISTS rule_verifications (
   item_id BIGINT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
-  rule_hash VARCHAR(32) NOT NULL,
-  content_hash VARCHAR(64) NOT NULL,
-  verdict VARCHAR(16) NOT NULL CHECK (verdict IN ('pass', 'fail', 'uncertain')),
+  rule_hash TEXT NOT NULL,
+  content_hash TEXT NOT NULL,
+  verdict VARCHAR(12) NOT NULL CHECK (verdict IN ('pass', 'fail', 'unknown')),
   reason TEXT,
   verified_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   PRIMARY KEY (item_id, rule_hash)
 );
 
-CREATE TABLE IF NOT EXISTS pipeline_logs (
+CREATE UNLOGGED TABLE IF NOT EXISTS pipeline_logs (
   id BIGSERIAL PRIMARY KEY,
-  stage VARCHAR(32) NOT NULL,
-  level VARCHAR(16) NOT NULL CHECK (level IN ('info', 'warn', 'error')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  stage VARCHAR(32) NOT NULL CHECK (
+    stage IN (
+      'scout', 'scrape', 'miniflux', 'ical', 'one_hop', 'extract',
+      'geocode', 'image_hash', 'embed', 'rules', 'alerts', 'sync', 'gc'
+    )
+  ),
+  level VARCHAR(10) NOT NULL CHECK (level IN ('info', 'warn', 'error')),
   source_id INT REFERENCES sources(id) ON DELETE SET NULL,
   items_in INT NOT NULL DEFAULT 0,
   items_out INT NOT NULL DEFAULT 0,
   duration_ms INT,
   message TEXT NOT NULL,
-  details JSONB NOT NULL DEFAULT '{}'::jsonb,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  details JSONB NOT NULL DEFAULT '{}'::jsonb
 );
 
 CREATE INDEX IF NOT EXISTS idx_pipeline_logs_created_stage
   ON pipeline_logs (created_at DESC, stage);
 
 CREATE OR REPLACE FUNCTION match_items_for_tag(
-  query_embedding halfvec(1024),
-  match_limit INT DEFAULT 150
+  p_vec halfvec(1024),
+  p_limit INT DEFAULT 150
 )
 RETURNS TABLE (
   id BIGINT,
   title TEXT,
   summary TEXT,
-  similarity DOUBLE PRECISION
+  raw_text TEXT,
+  tags TEXT[],
+  cosine_sim DOUBLE PRECISION
 )
 LANGUAGE sql
 STABLE
@@ -256,28 +265,35 @@ AS $$
     i.id,
     i.title,
     i.summary,
-    (1.0 - (i.embedding <=> query_embedding))::double precision AS similarity
+    i.raw_text,
+    i.tags,
+    (1.0 - (i.embedding <=> p_vec))::double precision AS cosine_sim
   FROM items i
   WHERE i.embedding IS NOT NULL
     AND (i.expires_at IS NULL OR i.expires_at > NOW())
-  ORDER BY i.embedding <=> query_embedding ASC
-  LIMIT match_limit;
+  ORDER BY i.embedding <=> p_vec ASC
+  LIMIT p_limit;
 $$;
 
--- Generic universal starter taxonomy (tag_embedding left NULL for dynamic configured model backfill)
-INSERT INTO tags (slug, name, definition) VALUES
-  ('live-music', 'Live Music', 'Concerts, gigs, DJ nights, recitals, open mics, and live musical performances.'),
-  ('arts-culture', 'Arts & Culture', 'Theater, gallery openings, film screenings, museum exhibits, literary readings, and cultural festivals.'),
-  ('food-drink', 'Food & Drink', 'Restaurant openings, pop-up dinners, tastings, farmers markets, culinary classes, and beverage events.'),
-  ('outdoors', 'Outdoors & Nature', 'Hiking, cycling, paddling, parks, trail work, gardening, wildlife, and outdoor recreation.'),
-  ('tech', 'Technology & Engineering', 'Software, hardware, open-source releases, electronics, makerspaces, security, and engineering discussions.'),
-  ('science', 'Science & Research', 'Scientific discoveries, academic talks, astronomy, physics, biology, and research publications.'),
-  ('community', 'Community & Civic', 'Neighborhood gatherings, volunteer opportunities, mutual aid, workshops, swap meets, and local clubs.'),
-  ('games-hobbies', 'Games & Hobbies', 'Tabletop RPGs, board games, video games, trivia nights, crafts, and hobbyist meetups.'),
-  ('sports-fitness', 'Sports & Fitness', 'Running clubs, recreational leagues, climbing, martial arts, yoga, and athletic competitions.'),
-  ('family-friendly', 'Family Friendly', 'Activities, shows, classes, and outings suitable for children and families.'),
-  ('deals-secondhand', 'Deals & Secondhand', 'Used gear, garage sales, classifieds, freebies, and discounted marketplace listings.'),
-  ('humor', 'Humor & Memes', 'Comedic posts, satire, visual memes, stand-up comedy, and lighthearted entertainment.'),
-  ('politics', 'Politics & Policy', 'Partisan politics, elections, legislative debates, protests, and public policy commentary.'),
-  ('nsfw', 'NSFW / Adult', 'Explicit adult content, 18+/21+ mature themes, or not-safe-for-work material.')
+-- Seed generic universal starter taxonomy ONLY when tags table is completely empty
+INSERT INTO tags (slug, name, definition)
+SELECT v.slug, v.name, v.definition
+FROM (
+  VALUES
+    ('live-music', 'Live Music', 'Concerts, gigs, DJ nights, recitals, open mics, and live musical performances.'),
+    ('arts-culture', 'Arts & Culture', 'Theater, gallery openings, film screenings, museum exhibits, literary readings, and cultural festivals.'),
+    ('food-drink', 'Food & Drink', 'Restaurant openings, pop-up dinners, tastings, farmers markets, culinary classes, and beverage events.'),
+    ('outdoors', 'Outdoors & Nature', 'Hiking, cycling, paddling, parks, trail work, gardening, wildlife, and outdoor recreation.'),
+    ('tech', 'Technology & Engineering', 'Software, hardware, open-source releases, electronics, makerspaces, security, and engineering discussions.'),
+    ('science', 'Science & Research', 'Scientific discoveries, academic talks, astronomy, physics, biology, and research publications.'),
+    ('community', 'Community & Civic', 'Neighborhood gatherings, volunteer opportunities, mutual aid, workshops, swap meets, and local clubs.'),
+    ('games-hobbies', 'Games & Hobbies', 'Tabletop RPGs, board games, video games, trivia nights, crafts, and hobbyist meetups.'),
+    ('sports-fitness', 'Sports & Fitness', 'Running clubs, recreational leagues, climbing, martial arts, yoga, and athletic competitions.'),
+    ('family-friendly', 'Family Friendly', 'Activities, shows, classes, and outings suitable for children and families.'),
+    ('deals-secondhand', 'Deals & Secondhand', 'Used gear, garage sales, classifieds, freebies, and discounted marketplace listings.'),
+    ('humor', 'Humor & Memes', 'Comedic posts, satire, visual memes, stand-up comedy, and lighthearted entertainment.'),
+    ('politics', 'Politics & Policy', 'Partisan politics, elections, legislative debates, protests, and public policy commentary.'),
+    ('nsfw', 'NSFW / Adult', 'Explicit adult content, 18+/21+ mature themes, or not-safe-for-work material.')
+) AS v(slug, name, definition)
+WHERE NOT EXISTS (SELECT 1 FROM tags)
 ON CONFLICT (slug) DO NOTHING;

@@ -46,6 +46,8 @@ const REQUIRED_TABLES = [
   'rule_verifications',
   'pipeline_logs',
   'system_settings',
+  'background_jobs',
+  'item_sources',
   'schema_migrations',
 ] as const;
 
