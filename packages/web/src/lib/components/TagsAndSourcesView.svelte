@@ -34,6 +34,7 @@
   let toast = $state<string | null>(null);
   let showHealthLinkInToast = $state(false);
   let pollingSourceIds = $state<Record<number, boolean>>({});
+  let syncingMiniflux = $state(false);
 
   let tagName = $state('');
   let tagDef = $state('');
@@ -95,10 +96,55 @@
     await onSourcesChanged?.();
   }
 
+  function scheduleSourcesRefreshForJob(jobId: string | undefined, showFinalSummary: boolean) {
+    setTimeout(() => {
+      void onSourcesChanged?.();
+    }, 800);
+    if (!jobId) return;
+
+    let checks = 0;
+    const timer = setInterval(async () => {
+      checks += 1;
+      try {
+        const snap = await client.getJobs();
+        const stillRunning =
+          snap.active.some((j) => j.job_id === jobId) ||
+          snap.queued.some((j) => j.job_id === jobId);
+        if (!stillRunning) {
+          clearInterval(timer);
+          await onSourcesChanged?.();
+          if (showFinalSummary) {
+            const finished = snap.recent.find((r) => r.job_id === jobId);
+            if (finished?.summary) {
+              toast = finished.summary;
+            }
+          }
+        } else if (checks >= 12) {
+          clearInterval(timer);
+        }
+      } catch {
+        clearInterval(timer);
+      }
+    }, 1500);
+  }
+
   async function runPollNow() {
     const res = await client.triggerPoll();
     toast = res.message;
     showHealthLinkInToast = true;
+    scheduleSourcesRefreshForJob(res.job_id, false);
+  }
+
+  async function runMinifluxSyncNow() {
+    syncingMiniflux = true;
+    try {
+      const res = await client.triggerMinifluxSync();
+      toast = res.message;
+      showHealthLinkInToast = true;
+      scheduleSourcesRefreshForJob(res.job_id, true);
+    } finally {
+      syncingMiniflux = false;
+    }
   }
 
   async function runScoutNow() {
@@ -171,6 +217,9 @@
         <h2>🌐 Ingestion Sources ({visibleSources.length})</h2>
         <div class="job-btns">
           <button type="button" class="btn-primary" onclick={runPollNow}>⚡ Poll All Active Sources</button>
+          <button type="button" onclick={runMinifluxSyncNow} disabled={syncingMiniflux}>
+            {syncingMiniflux ? 'Syncing…' : '↻ Sync Miniflux RSS'}
+          </button>
           <button type="button" onclick={runScoutNow}>🧭 Auto-Discover Websites</button>
         </div>
       </div>

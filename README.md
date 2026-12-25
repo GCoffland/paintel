@@ -207,5 +207,5 @@ Set `ORIGIN` to your public URL, `PAINTEL_API_URL` to your `paintel-api` base UR
 - `GET | POST /api/bookmarks` & `PATCH | DELETE /api/bookmarks/:itemId` — Folder & note bookmarks
 - `GET | POST /api/tags` & `DELETE /api/tags/:slug` — Semantic tags with `match_items_for_tag` LLM backfill and `array_remove` cleanup
 - `GET | POST /api/sources`, `PATCH /api/sources/:id`, & `POST /api/sources/:id/poll` — Scrape/RSS/iCal source registry with per-source immediate poll, Miniflux sync, and tombstone unsubscribe
-- `GET /api/jobs`, `POST /api/jobs/:id/cancel`, `POST /api/jobs/cancel-all`, `POST /api/jobs/poll`, `POST /api/jobs/scout`, & `POST /api/jobs/geocode-backfill` — Live Job Manager queue snapshot, instant `AbortController` job cancellation, manual poller, decoupled Auto-Scout, and missing-coordinate backfill triggers
+- `GET /api/jobs`, `POST /api/jobs/:id/cancel`, `POST /api/jobs/cancel-all`, `POST /api/jobs/poll`, `POST /api/jobs/miniflux-sync`, `POST /api/jobs/scout`, & `POST /api/jobs/geocode-backfill` — Live Job Manager queue snapshot, instant `AbortController` job cancellation, manual poller, Miniflux OPML feed-list & unread sync, decoupled Auto-Scout, and missing-coordinate backfill triggers
 - `POST /api/webhooks/miniflux` — Raw-body `X-Miniflux-Signature` HMAC webhook (`new_entries` & `save_entry`)

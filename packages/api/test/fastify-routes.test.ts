@@ -888,6 +888,16 @@ describe('paintel-api Fastify OpenAPI 3.1 Server & Endpoints', () => {
       });
       expect(backfillRes.statusCode).toBe(202);
       expect(backfillRes.json().job_id).toBeTruthy();
+
+      // 4. POST /api/jobs/miniflux-sync enqueues a visible Miniflux feed-list + unread sync job
+      const mfSyncRes = await app.inject({
+        method: 'POST',
+        url: '/api/jobs/miniflux-sync',
+        headers,
+      });
+      expect(mfSyncRes.statusCode).toBe(202);
+      expect(mfSyncRes.json().job).toBe('miniflux_sync');
+      expect(mfSyncRes.json().job_id).toBeTruthy();
     } finally {
       await app.close();
       await new Promise<void>((r) => geoServer.close(() => r()));

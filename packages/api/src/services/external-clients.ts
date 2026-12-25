@@ -89,6 +89,14 @@ export class FirecrawlClient {
   }
 }
 
+export interface MinifluxFeed {
+  id: number;
+  title?: string;
+  site_url?: string;
+  feed_url?: string;
+  disabled?: boolean;
+}
+
 export interface MinifluxEntry {
   id: number;
   feed_id: number;
@@ -116,6 +124,21 @@ export class MinifluxClient {
       'Content-Type': 'application/json',
       'X-Auth-Token': this.config.minifluxApiKey,
     };
+  }
+
+  async listFeeds(signal?: AbortSignal): Promise<MinifluxFeed[]> {
+    if (!this.config.minifluxApiKey) return [];
+    const res = await fetch(`${this.config.minifluxUrl}/v1/feeds`, {
+      method: 'GET',
+      headers: this.headers(),
+      signal: composeAbortSignal(15_000, signal),
+    });
+    if (!res.ok) {
+      throw new Error(`Miniflux GET /v1/feeds failed: HTTP ${res.status}`);
+    }
+    const body = (await res.json()) as MinifluxFeed[] | { feeds?: MinifluxFeed[] };
+    if (Array.isArray(body)) return body;
+    return Array.isArray(body?.feeds) ? body.feeds : [];
   }
 
   async getUnreadEntries(limit = 100, signal?: AbortSignal): Promise<MinifluxEntry[]> {

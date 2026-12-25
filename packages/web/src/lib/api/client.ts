@@ -231,5 +231,13 @@ export function createPaintelClient(fetchFn: typeof fetch = fetch) {
           method: 'POST',
         }
       ),
+    triggerMinifluxSync: () =>
+      requestJson<{ accepted: boolean; job: string; job_id?: string; message: string }>(
+        fetchFn,
+        '/api/jobs/miniflux-sync',
+        {
+          method: 'POST',
+        }
+      ),
   };
 }

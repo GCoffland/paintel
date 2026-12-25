@@ -86,6 +86,13 @@ interface CandidatePrePersist {
   rssFingerprint?: string | null;
 }
 
+export interface MinifluxSyncSummary {
+  totalFeeds: number;
+  importedFeeds: number;
+  cleanedRejected: number;
+  ingestedEntries: number;
+}
+
 export class PipelineEngine {
   public readonly ollama: OllamaService;
   public readonly firecrawl: FirecrawlClient;
@@ -1426,23 +1433,167 @@ export class PipelineEngine {
     ).promise;
   }
 
-  private async reconcileMinifluxAndSelfHealInternal(ctx: JobExecutionContext): Promise<string> {
+  private async syncMinifluxFeedListInternal(ctx: JobExecutionContext): Promise<{
+    totalFeeds: number;
+    importedFeeds: number;
+    cleanedRejected: number;
+  }> {
+    ctx.throwIfAborted();
+    const startMs = Date.now();
+    ctx.update({
+      current_step: 'Fetching subscribed RSS/Atom feed list from Miniflux (GET /v1/feeds)…',
+      uses_gpu: false,
+    });
+
+    const feeds = await this.miniflux.listFeeds(ctx.signal);
+    let importedFeeds = 0;
+    let cleanedRejected = 0;
+
+    for (let i = 0; i < feeds.length; i++) {
+      ctx.throwIfAborted();
+      const mfFeed = feeds[i];
+      if (!mfFeed || !mfFeed.id || mfFeed.disabled) continue;
+
+      const rawUrl = (mfFeed.feed_url || mfFeed.site_url || '').trim();
+      if (!rawUrl) continue;
+      const canonUrl = canonicalizeUrl(rawUrl) ?? rawUrl;
+
+      const existingRes = await this.pool.query<{
+        id: number;
+        url: string;
+        status: string;
+        miniflux_feed_id: number | null;
+      }>(
+        `SELECT id, url, status, miniflux_feed_id
+         FROM sources
+         WHERE miniflux_feed_id = $1::bigint OR url = $2::text
+         LIMIT 1`,
+        [mfFeed.id, canonUrl]
+      );
+
+      const existing = existingRes.rows[0];
+      if (existing) {
+        if (existing.status === 'rejected') {
+          // Tombstoned source: never re-activate, and clean up the subscription in Miniflux
+          await this.miniflux.deleteFeed(Number(mfFeed.id), ctx.signal).catch((err) => {
+            if (isAbortError(err)) throw err;
+          });
+          if (existing.miniflux_feed_id !== null) {
+            await this.pool.query(
+              `UPDATE sources SET miniflux_feed_id = NULL WHERE id = $1::int`,
+              [existing.id]
+            );
+          }
+          cleanedRejected += 1;
+          continue;
+        }
+
+        if (
+          existing.miniflux_feed_id === null ||
+          Number(existing.miniflux_feed_id) !== Number(mfFeed.id)
+        ) {
+          await this.pool.query(
+            `UPDATE sources SET miniflux_feed_id = $2::bigint WHERE id = $1::int`,
+            [existing.id, mfFeed.id]
+          );
+        }
+        continue;
+      }
+
+      const feedTitle = (mfFeed.title || canonUrl).trim().slice(0, 140);
+      await this.pool.query(
+        `INSERT INTO sources (name, url, source_type, miniflux_feed_id, status)
+         VALUES ($1::text, $2::text, 'rss', $3::bigint, 'active')
+         ON CONFLICT (url) DO UPDATE
+           SET miniflux_feed_id = COALESCE(sources.miniflux_feed_id, EXCLUDED.miniflux_feed_id)
+         WHERE sources.status <> 'rejected'`,
+        [feedTitle, canonUrl, mfFeed.id]
+      );
+      importedFeeds += 1;
+    }
+
+    if (importedFeeds > 0 || cleanedRejected > 0) {
+      await logPipelineEvent(this.pool, {
+        stage: 'miniflux',
+        level: 'info',
+        items_in: feeds.length,
+        items_out: importedFeeds,
+        duration_ms: Date.now() - startMs,
+        message: `Synced Miniflux feed list: imported ${importedFeeds} new RSS source(s), cleaned ${cleanedRejected} rejected feed(s)`,
+      });
+    }
+
+    return {
+      totalFeeds: feeds.length,
+      importedFeeds,
+      cleanedRejected,
+    };
+  }
+
+  private async syncMinifluxFeedsAndUnreadInternal(
+    ctx: JobExecutionContext,
+    options?: { skipFeedListSync?: boolean }
+  ): Promise<MinifluxSyncSummary> {
+    let feedSync = { totalFeeds: 0, importedFeeds: 0, cleanedRejected: 0 };
+    if (!options?.skipFeedListSync) {
+      feedSync = await this.syncMinifluxFeedListInternal(ctx);
+    }
+
+    ctx.throwIfAborted();
+    ctx.update({
+      current_step: 'Checking Miniflux for unread RSS/Atom entries…',
+      uses_gpu: false,
+    });
+    const unread = await this.miniflux.getUnreadEntries(100, ctx.signal);
+    let ingestedEntries = 0;
+    if (unread.length > 0) {
+      const doneIds = await this.ingestMinifluxEntriesInternal(unread, ctx);
+      ingestedEntries = doneIds.length;
+      if (doneIds.length > 0) {
+        await this.miniflux.markEntriesRead(doneIds, ctx.signal);
+      }
+    }
+
+    return {
+      ...feedSync,
+      ingestedEntries,
+    };
+  }
+
+  public enqueueSyncMiniflux(): {
+    jobId: string;
+    promise: Promise<MinifluxSyncSummary>;
+  } {
+    return this.jobs.enqueueSafe(
+      {
+        type: 'miniflux',
+        label: 'Syncing Miniflux RSS subscriptions & unread entries',
+        current_step: 'Connecting to Miniflux API…',
+        uses_gpu: false,
+      },
+      { totalFeeds: 0, importedFeeds: 0, cleanedRejected: 0, ingestedEntries: 0 },
+      async (ctx) => {
+        const res = await this.syncMinifluxFeedsAndUnreadInternal(ctx);
+        return {
+          result: res,
+          summary: `Imported ${res.importedFeeds} new RSS feed(s) (${res.totalFeeds} subscribed), ingested ${res.ingestedEntries} unread item(s)`,
+        };
+      }
+    );
+  }
+
+  private async reconcileMinifluxAndSelfHealInternal(
+    ctx: JobExecutionContext,
+    options?: { skipFeedListSync?: boolean }
+  ): Promise<string> {
     const startMs = Date.now();
     let reconciledCount = 0;
-    // 1. Reconcile unread Miniflux entries
+    let importedFeedsCount = 0;
+    // 1. Sync subscribed Miniflux feeds (GET /v1/feeds) & reconcile unread entries (GET /v1/entries?status=unread)
     try {
-      ctx.update({
-        current_step: 'Checking Miniflux for unread RSS/Atom entries…',
-        uses_gpu: false,
-      });
-      const unread = await this.miniflux.getUnreadEntries(100, ctx.signal);
-      if (unread.length > 0) {
-        const doneIds = await this.ingestMinifluxEntriesInternal(unread, ctx);
-        reconciledCount = doneIds.length;
-        if (doneIds.length > 0) {
-          await this.miniflux.markEntriesRead(doneIds, ctx.signal);
-        }
-      }
+      const mfSync = await this.syncMinifluxFeedsAndUnreadInternal(ctx, options);
+      reconciledCount = mfSync.ingestedEntries;
+      importedFeedsCount = mfSync.importedFeeds;
     } catch (err) {
       if (isAbortError(err)) throw err;
       await logPipelineEvent(this.pool, {
@@ -1572,7 +1723,7 @@ export class PipelineEngine {
       });
     }
 
-    return `Reconciled ${reconciledCount} RSS item(s), healed ${healedCount} embedding(s), geocoded ${healedFeedsGeo} feed(s) & ${backfilledItemsGeo} item(s)`;
+    return `Imported ${importedFeedsCount} RSS feed(s), reconciled ${reconciledCount} RSS item(s), healed ${healedCount} embedding(s), geocoded ${healedFeedsGeo} feed(s) & ${backfilledItemsGeo} item(s)`;
   }
 
   /**
@@ -2341,6 +2492,21 @@ export class PipelineEngine {
       },
       0,
       async (ctx) => {
+        let preSyncedFeeds = false;
+        if (includeReconcile) {
+          try {
+            await this.syncMinifluxFeedListInternal(ctx);
+            preSyncedFeeds = true;
+          } catch (err) {
+            if (isAbortError(err)) throw err;
+            await logPipelineEvent(this.pool, {
+              stage: 'miniflux',
+              level: 'warn',
+              message: `Miniflux feed-list sync skipped during poll: ${(err as Error).message}`,
+            });
+          }
+        }
+
         const res = await this.pool.query<SourceRow>(
           `SELECT
              id, name, url, source_type, miniflux_feed_id, status, is_verified_hub,
@@ -2389,7 +2555,9 @@ export class PipelineEngine {
 
         if (includeReconcile) {
           ctx.throwIfAborted();
-          await this.reconcileMinifluxAndSelfHealInternal(ctx);
+          await this.reconcileMinifluxAndSelfHealInternal(ctx, {
+            skipFeedListSync: preSyncedFeeds,
+          });
         }
 
         return {

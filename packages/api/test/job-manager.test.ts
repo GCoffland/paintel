@@ -2,6 +2,7 @@ import http from 'node:http';
 import { describe, it, expect } from 'vitest';
 import { loadApiConfig } from '../src/config.js';
 import type { DbPoolLike } from '../src/db/pool.js';
+import { assertValidParameterizedSql } from '../src/services/feed-sql.js';
 import { ssrfSafeFetch } from '../src/security/ssrf-guard.js';
 import { OllamaService } from '../src/services/ollama.js';
 import {
@@ -250,6 +251,192 @@ describe('Live JobManager, Queue Serialization & True HTTP Socket AbortControlle
     } finally {
       slowScrapeServer.closeAllConnections();
       await new Promise<void>((resolve) => slowScrapeServer.close(() => resolve()));
+    }
+  });
+
+  it('syncs subscribed Miniflux feeds via GET /v1/feeds (upserting unknown OPML feeds, unsubscribing rejected tombstones, and reconciling unread entries)', async () => {
+    const seenMinifluxCalls: Array<{ method: string; url: string; token: string | undefined }> = [];
+    const deletedFeedIds: number[] = [];
+
+    const minifluxServer = http.createServer((req, res) => {
+      const method = req.method ?? 'GET';
+      const url = req.url ?? '/';
+      seenMinifluxCalls.push({
+        method,
+        url,
+        token: req.headers['x-auth-token'] as string | undefined,
+      });
+
+      if (method === 'GET' && url === '/v1/feeds') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify([
+            {
+              id: 101,
+              title: 'OPML Imported Synth Blog',
+              feed_url: 'https://synthblog.example.com/rss.xml',
+              site_url: 'https://synthblog.example.com/',
+            },
+            {
+              id: 102,
+              title: 'Rejected Tombstoned Feed',
+              feed_url: 'https://rejected.example.com/feed.xml',
+              site_url: 'https://rejected.example.com/',
+            },
+            {
+              id: 103,
+              title: 'Existing Paused Feed',
+              feed_url: 'https://paused.example.com/atom.xml',
+              site_url: 'https://paused.example.com/',
+            },
+          ])
+        );
+        return;
+      }
+
+      if (method === 'DELETE' && url.startsWith('/v1/feeds/')) {
+        deletedFeedIds.push(Number(url.split('/').pop()));
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+
+      if (method === 'GET' && url.startsWith('/v1/entries?status=unread')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ entries: [] }));
+        return;
+      }
+
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => minifluxServer.listen(0, '127.0.0.1', resolve));
+    const port = (minifluxServer.address() as { port: number }).port;
+
+    const sourcesDb = new Map<
+      string,
+      { id: number; name: string; url: string; status: string; miniflux_feed_id: number | null }
+    >([
+      [
+        'https://rejected.example.com/feed.xml',
+        {
+          id: 2,
+          name: 'Rejected Tombstoned Feed',
+          url: 'https://rejected.example.com/feed.xml',
+          status: 'rejected',
+          miniflux_feed_id: 102,
+        },
+      ],
+      [
+        'https://paused.example.com/atom.xml',
+        {
+          id: 3,
+          name: 'Existing Paused Feed',
+          url: 'https://paused.example.com/atom.xml',
+          status: 'paused',
+          miniflux_feed_id: null,
+        },
+      ],
+    ]);
+    let nextId = 10;
+
+    const pool: DbPoolLike = {
+      async query(text: string, values: unknown[] = []) {
+        assertValidParameterizedSql(text, values);
+        if (
+          text.includes('FROM sources') &&
+          text.includes('WHERE miniflux_feed_id = $1::bigint OR url = $2::text')
+        ) {
+          const mfId = Number(values[0]);
+          const url = String(values[1]);
+          for (const row of Array.from(sourcesDb.values())) {
+            if ((row.miniflux_feed_id !== null && row.miniflux_feed_id === mfId) || row.url === url) {
+              return { rows: [row], rowCount: 1 } as any;
+            }
+          }
+          return { rows: [], rowCount: 0 } as any;
+        }
+        if (text.includes('UPDATE sources SET miniflux_feed_id = NULL WHERE id = $1::int')) {
+          const id = Number(values[0]);
+          for (const row of Array.from(sourcesDb.values())) {
+            if (row.id === id) row.miniflux_feed_id = null;
+          }
+          return { rows: [], rowCount: 1 } as any;
+        }
+        if (text.includes('UPDATE sources SET miniflux_feed_id = $2::bigint WHERE id = $1::int')) {
+          const id = Number(values[0]);
+          const mfId = Number(values[1]);
+          for (const row of Array.from(sourcesDb.values())) {
+            if (row.id === id) row.miniflux_feed_id = mfId;
+          }
+          return { rows: [], rowCount: 1 } as any;
+        }
+        if (text.includes('INSERT INTO sources') && text.includes("'rss'")) {
+          const name = String(values[0]);
+          const url = String(values[1]);
+          const mfId = Number(values[2]);
+          const existing = sourcesDb.get(url);
+          if (!existing) {
+            sourcesDb.set(url, {
+              id: nextId++,
+              name,
+              url,
+              status: 'active',
+              miniflux_feed_id: mfId,
+            });
+          }
+          return { rows: [], rowCount: 1 } as any;
+        }
+        return { rows: [], rowCount: 0 } as any;
+      },
+      async connect() {
+        throw new Error('not used');
+      },
+      async end() {},
+    };
+
+    try {
+      const config = loadApiConfig({
+        PAINTEL_API_KEY: 'test-key',
+        MINIFLUX_URL: `http://127.0.0.1:${port}`,
+        MINIFLUX_API_KEY: 'mf-secret-token',
+      });
+      const pipeline = new PipelineEngine(pool, config);
+
+      const handle = pipeline.enqueueSyncMiniflux();
+      expect(handle.jobId).toMatch(/^job-/);
+      const result = await handle.promise;
+
+      expect(result.importedFeeds).toBe(1);
+      expect(result.cleanedRejected).toBe(1);
+      expect(seenMinifluxCalls.some((c) => c.url === '/v1/feeds' && c.token === 'mf-secret-token')).toBe(true);
+      expect(seenMinifluxCalls.some((c) => c.url.startsWith('/v1/entries?status=unread'))).toBe(true);
+
+      // 1. Unknown OPML-imported feed upserted as active rss source
+      expect(sourcesDb.get('https://synthblog.example.com/rss.xml')).toMatchObject({
+        status: 'active',
+        miniflux_feed_id: 101,
+      });
+
+      // 2. Tombstoned rejected feed remained rejected and was deleted from Miniflux
+      expect(sourcesDb.get('https://rejected.example.com/feed.xml')?.status).toBe('rejected');
+      expect(sourcesDb.get('https://rejected.example.com/feed.xml')?.miniflux_feed_id).toBeNull();
+      expect(deletedFeedIds).toEqual([102]);
+
+      // 3. Paused feed kept status = 'paused' while linking miniflux_feed_id
+      expect(sourcesDb.get('https://paused.example.com/atom.xml')).toMatchObject({
+        status: 'paused',
+        miniflux_feed_id: 103,
+      });
+
+      expect(pipeline.jobs.getSnapshot().recent[0]).toMatchObject({
+        job_id: handle.jobId,
+        type: 'miniflux',
+        outcome: 'completed',
+      });
+    } finally {
+      minifluxServer.closeAllConnections();
+      await new Promise<void>((resolve) => minifluxServer.close(() => resolve()));
     }
   });
 });

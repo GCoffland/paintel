@@ -2041,6 +2041,26 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
   );
 
   app.post(
+    '/api/jobs/miniflux-sync',
+    {
+      schema: {
+        tags: ['jobs', 'sources'],
+        summary: 'Sync subscribed Miniflux RSS feeds into sources (skipping/cleaning rejected tombstones) and reconcile unread entries',
+        response: { 202: JobAckSchema },
+      },
+    },
+    async (_req, reply) => {
+      const handle = pipeline.enqueueSyncMiniflux();
+      return reply.code(202).send({
+        accepted: true,
+        job: 'miniflux_sync',
+        job_id: handle.jobId,
+        message: 'Enqueued Miniflux RSS subscription & unread-entry sync',
+      });
+    }
+  );
+
+  app.post(
     '/api/jobs/geocode-backfill',
     {
       schema: {

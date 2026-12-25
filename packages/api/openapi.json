@@ -5598,6 +5598,46 @@
         }
       }
     },
+    "/api/jobs/miniflux-sync": {
+      "post": {
+        "summary": "Sync subscribed Miniflux RSS feeds into sources (skipping/cleaning rejected tombstones) and reconcile unread entries",
+        "tags": [
+          "jobs",
+          "sources"
+        ],
+        "responses": {
+          "202": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "accepted",
+                    "job",
+                    "message"
+                  ],
+                  "properties": {
+                    "accepted": {
+                      "type": "boolean"
+                    },
+                    "job": {
+                      "type": "string"
+                    },
+                    "job_id": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/jobs/geocode-backfill": {
       "post": {
         "summary": "Self-heal feed center_coords and retry geocoding on active event/place/listing items missing location_coords",
