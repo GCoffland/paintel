@@ -35,6 +35,9 @@
   const isPositiveVote = $derived(
     item.reaction === 'love' || item.reaction === 'like' || item.reaction === 'nudge'
   );
+  const isNegativeVote = $derived(
+    item.reaction === 'dislike' || item.reaction === 'veto'
+  );
 
   function startHold(kind: 'pos' | 'neg') {
     holdTriggered = false;
@@ -69,7 +72,7 @@
       return;
     }
     openPopover = null;
-    void onReact(item.id, 'dismiss');
+    void onReact(item.id, isNegativeVote ? 'clear' : 'dislike');
   }
 
   function pickReaction(r: ReactionInput) {
@@ -243,8 +246,8 @@
       <div class="popover-anchor">
         <button
           type="button"
-          class="react-btn"
-          title="Click to Dismiss · Hold or right-click for Dismiss / Less like this / Veto vibe"
+          class={['react-btn', isNegativeVote && 'active-neg']}
+          title="Click to Dislike (-1.0) · Hold or right-click for Less like this / Veto vibe"
           onpointerdown={() => startHold('neg')}
           onpointerup={clearHold}
           onpointerleave={clearHold}
@@ -255,7 +258,7 @@
             openPopover = openPopover === 'neg' ? null : 'neg';
           }}
         >
-          👎 Pass
+          {#if item.reaction === 'veto'}🚫 Vetoed{:else if item.reaction === 'dislike'}👎 Disliked{:else}👎{/if}
         </button>
         <button
           type="button"
@@ -266,12 +269,23 @@
 
         {#if openPopover === 'neg'}
           <div class="reaction-popover" role="menu">
-            <button type="button" onclick={() => pickReaction('dismiss')}>👋 Just dismiss</button>
             <button type="button" onclick={() => pickReaction('dislike')}>👎 Less like this (-1.0)</button>
             <button type="button" class="veto-opt" onclick={() => pickReaction('veto')}>🚫 Veto vibe (-4.0)</button>
+            {#if item.reaction}
+              <button type="button" class="clear-opt" onclick={() => pickReaction('clear')}>↩ Clear vote</button>
+            {/if}
           </div>
         {/if}
       </div>
+
+      <button
+        type="button"
+        class={['dismiss-btn', item.is_dismissed && 'dismissed']}
+        title="Mark seen & dismiss from Unseen (0 taste impact)"
+        onclick={() => onReact(item.id, 'dismiss')}
+      >
+        ✓ Dismiss
+      </button>
     </div>
 
     <div class="right-actions">
@@ -458,6 +472,20 @@
     background: rgba(52, 211, 153, 0.18);
     border-color: var(--emerald);
     color: var(--emerald);
+  }
+  .react-btn.active-neg {
+    background: rgba(251, 113, 133, 0.16);
+    border-color: var(--rose);
+    color: var(--rose);
+  }
+  .dismiss-btn {
+    font-size: 0.82rem;
+    padding: 0.32rem 0.65rem;
+    color: var(--text-secondary);
+  }
+  .dismiss-btn:hover {
+    color: var(--text-primary);
+    border-color: var(--border-strong);
   }
   .chevron-btn {
     border-top-left-radius: 0;

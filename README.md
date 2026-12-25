@@ -21,7 +21,9 @@
 
 ### Key Features
 - **7-Entity Standing Queries:** Combines fast SQL 4W hard predicates (entity types, boolean semantic tags, materialized GIN full-text positive/negative keywords, PostGIS `ST_DWithin` radius + remote toggle, price guards, and temporal recency/calendar windows) with asynchronous LLM standing rules (`strict` or `permissive`).
-- **Bayesian Log-Odds & Canopy Taste Learning:** Hold-click or right-click reaction popovers (`Love +2.0`, `Like +1.0`, `Kinda into it +0.5`, `Just dismiss`, `Less like this -1.0`, `Veto vibe -4.0`) train up to 64 L2-normalized positive/negative Canopy prototypes per feed with age-decayed eviction and deterministic chronological replay on vote edits.
+- **Bayesian Log-Odds, Canopy Taste Learning & Inbox Triage (`✨ Unseen` / `❤️ Liked` / `📚 All`):** Feed Stream defaults to `Unseen` (`?filter=unseen | liked | all`) with live pill counts, inline reaction Undo, standalone 1-tap `✓ Dismiss` (0 taste impact) + `✓ Dismiss Visible Page` batch dismissal, `❤️` badges on liked Calendar events, and hold-click/right-click reaction popovers (`Love +2.0`, `Like +1.0`, `Kinda into it +0.5`, `Less like this -1.0`, `Veto vibe -4.0`) training up to 64 L2-normalized Canopy prototypes per feed.
+- **Headless Miniflux RSS & OPML Management + Global/Per-Source Polling & 24h Backoff:** Manage all RSS/Atom feeds and OPML imports directly inside `/sources` (`Auto-Detect (Prefer RSS)` via Miniflux `POST /v1/discover`, raw OPML upload via `POST /v1/import`, 2-way pause/resume/reject/refresh lifecycle), configure a Global Default Polling Rate (`GET / PATCH /api/settings`) with optional per-source overrides (`1m..24h` or custom minutes, checked every 60s), and guard transient scrape outages with exponential retry backoff (`<= 360m` cap) requiring both $\ge 6$ failures and $\ge 24\text{h}$ failure span before auto-pausing.
+- **VRAM-Preserving Ollama Pause / Resume Latch:** `OllamaPauseController` (`POST /api/ollama/pause` `30m / 1h / 4h / Until resumed`) holds outgoing `/api/chat` and `/api/embed` calls on an async in-memory latch (persisted in `system_settings`) without ever sending `keep_alive: 0` or unloading models from GPU VRAM, draining queued jobs and webhooks automatically on resume or timer expiry.
 - **Anti-Zombie & Ratchet Ingestion:** Single-join 3-state `seen_urls` gate, static-hub 35-day `RRULE` rolling lease renewal, 1-hop leaf enrichment, `sharp` 64-bit `dHash` HNSW meme deduplication, cross-source event merging (`±1h` + `250m`), and price-drop tracking (`attributes.previous_price`).
 - **DST-Safe Server-Side Calendar, CARTO Dark Map & URL-Driven SvelteKit UI:** Pre-write `UID` / `RECURRENCE-ID` `.ics` grouping with Windows-to-IANA `TZID` normalization and floating `Date.UTC` `rrule.js` expansion across DST transitions; SSR-preloaded SvelteKit URL routing (`/feeds/[slug]`, `/calendar`, `/map`, `/bookmarks`, `/tags`, `/sources`, `/health`) with CARTO Dark Matter hotspot map tiles and progressive-disclosure feed builder tooltips.
 - **Live Job Control & Instant HTTP Socket Cancellation:** Serialized `JobManager` queue tracks active, queued, and recent background jobs with live progress, target URLs, and `[GPU]` / `[CPU/Net]` badges; cancelling a job triggers `AbortController` down into in-flight Ollama, Firecrawl, SearXNG, geocoder, and SSRF-guarded HTTP sockets so GPU generation stops immediately.
@@ -129,7 +131,7 @@ apt-get install -y paintel-web
 #### A. Install `paintel-api` (`:4000`)
 
 ```bash
-apt install ./dist-deb/paintel-api_0.1.4-1_amd64.deb
+apt install ./dist-deb/paintel-api_0.1.5-1_amd64.deb
 $EDITOR /etc/paintel/paintel-api.env
 systemctl start paintel-api
 systemctl status paintel-api
@@ -150,7 +152,7 @@ In Miniflux (`Settings -> Integrations -> Webhook`):
 #### B. Install `paintel-web` (`:3000`)
 
 ```bash
-apt install ./dist-deb/paintel-web_0.1.6-1_amd64.deb
+apt install ./dist-deb/paintel-web_0.1.7-1_amd64.deb
 $EDITOR /etc/paintel/paintel-web.env
 systemctl start paintel-web
 systemctl status paintel-web
@@ -196,16 +198,17 @@ Set `ORIGIN` to your public URL, `PAINTEL_API_URL` to your `paintel-api` base UR
 ## 6. OpenAPI 3.1 Endpoints (`paintel-api :4000`)
 
 - `GET /openapi.json` — Full OpenAPI 3.1.0 specification (used to generate client types for `paintel-web` and mobile clients)
-- `GET /api/health` & `GET /api/health/logs` — Service heartbeats, active Ollama `/api/ps` models, queue depths, 24h `pipeline_logs` stage funnel, per-stage drill-down logs, and recent errors
+- `GET /api/health`, `GET /api/health/logs`, `POST /api/ollama/pause`, & `GET | PATCH /api/settings` — Service heartbeats, active Ollama `/api/ps` models, VRAM-preserving `OllamaPauseController` latch (`30m / 1h / 4h / Until resumed`), global `default_poll_interval_mins` setting, queue depths, 24h `pipeline_logs` stage funnel, and per-stage drill-down logs
 - `GET | POST /api/feeds` & `PUT | DELETE /api/feeds/:slug` — Standing-query feed CRUD (`seed_embedding` + `syncFeedRules`)
-- `GET /api/feeds/:slug/items` — Deterministic paginated Bayesian-ranked Feed Stream (`as_of_ts`, `refresh_seed`)
+- `GET /api/feeds/:slug/items` — Deterministic paginated Bayesian-ranked Feed Stream (`filter=unseen|liked|all` defaulting to `unseen` with live filter counts, `as_of_ts`, `refresh_seed`)
+- `POST /api/feeds/:slug/dismiss-batch` — Batch-dismiss visible unvoted cards (`is_dismissed = true, reaction = null`, 0 taste impact)
 - `GET /api/feeds/:slug/funnel` — 8-stage Filter Funnel survival inspector
-- `GET /api/feeds/:slug/calendar` — Server-expanded floating `RRULE` occurrences + unscheduled events
+- `GET /api/feeds/:slug/calendar` — Server-expanded floating `RRULE` occurrences + unscheduled events (including `reaction` for `❤️` badges)
 - `GET /api/items/:id/calendar.ics` — RFC 5545 `.ics` export
 - `GET /api/feeds/:slug/map` — Geotagged hotspot pins & radius metadata
 - `POST /api/feeds/:slug/items/:id/react` — Transactional Canopy prototype reaction / dismissal update
 - `GET | POST /api/bookmarks` & `PATCH | DELETE /api/bookmarks/:itemId` — Folder & note bookmarks
 - `GET | POST /api/tags` & `DELETE /api/tags/:slug` — Semantic tags with `match_items_for_tag` LLM backfill and `array_remove` cleanup
-- `GET | POST /api/sources`, `PATCH /api/sources/:id`, & `POST /api/sources/:id/poll` — Scrape/RSS/iCal source registry with per-source immediate poll, Miniflux sync, and tombstone unsubscribe
+- `GET | POST /api/sources`, `POST /api/sources/import-opml`, `PATCH /api/sources/:id`, & `POST /api/sources/:id/poll` — Headless Miniflux auto-discovery (`"auto"` / `"rss"` / `"ical"` / `"scrape"`), raw XML OPML import, 2-way pause/resume/reject/refresh sync, and nullable per-source polling rate overrides (`NULL` = Follow Global Default)
 - `GET /api/jobs`, `POST /api/jobs/:id/cancel`, `POST /api/jobs/cancel-all`, `POST /api/jobs/poll`, `POST /api/jobs/miniflux-sync`, `POST /api/jobs/scout`, & `POST /api/jobs/geocode-backfill` — Live Job Manager queue snapshot, instant `AbortController` job cancellation, manual poller, Miniflux OPML feed-list & unread sync, decoupled Auto-Scout, and missing-coordinate backfill triggers
 - `POST /api/webhooks/miniflux` — Raw-body `X-Miniflux-Signature` HMAC webhook (`new_entries` & `save_entry`)

@@ -8,6 +8,8 @@ import {
   buildFeedSwitchHref,
   buildFeedViewHref,
   buildCalendarUrl,
+  parseStreamFilterParam,
+  buildStreamFilterHref,
 } from '../src/lib/url-state.js';
 
 describe('paintel-web URL Routing & State Persistence Helpers', () => {
@@ -126,5 +128,25 @@ describe('paintel-web URL Routing & State Persistence Helpers', () => {
         mode: 'week',
       })
     ).toBe('/calendar?feed=local-events&date=2026-10-05&mode=week');
+  });
+
+  it('parses and builds Inbox stream ?filter= URLs (defaulting to unseen) and preserves ?filter= across feed switches', () => {
+    expect(parseStreamFilterParam(null)).toBe('unseen');
+    expect(parseStreamFilterParam('')).toBe('unseen');
+    expect(parseStreamFilterParam('unknown')).toBe('unseen');
+    expect(parseStreamFilterParam('unseen')).toBe('unseen');
+    expect(parseStreamFilterParam('liked')).toBe('liked');
+    expect(parseStreamFilterParam('all')).toBe('all');
+
+    expect(buildStreamFilterHref('local-events', 'unseen')).toBe('/feeds/local-events');
+    expect(buildStreamFilterHref('local-events', 'liked')).toBe('/feeds/local-events?filter=liked');
+    expect(buildStreamFilterHref('local-events', 'all')).toBe('/feeds/local-events?filter=all');
+
+    expect(
+      buildFeedSwitchHref(
+        'tech-news',
+        new URL('https://paintel.example.com/feeds/local-events?filter=liked')
+      )
+    ).toBe('/feeds/tech-news?filter=liked');
   });
 });

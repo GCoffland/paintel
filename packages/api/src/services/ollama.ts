@@ -11,6 +11,7 @@ import {
   isAbortError,
   throwIfAborted,
 } from '../workers/job-manager.js';
+import type { OllamaPauseController } from './ollama-pause.js';
 
 export interface OllamaPsModel {
   name: string;
@@ -237,7 +238,10 @@ export function kvArrayToAttributes(
 }
 
 export class OllamaService {
-  constructor(private readonly config: ApiConfig) {}
+  constructor(
+    private readonly config: ApiConfig,
+    private readonly pauseController?: OllamaPauseController
+  ) {}
 
   async getPs(signal?: AbortSignal): Promise<{ models: OllamaPsModel[]; activeNumCtx: number }> {
     const res = await fetch(`${this.config.ollamaUrl}/api/ps`, {
@@ -272,6 +276,7 @@ export class OllamaService {
     schema: Record<string, unknown>,
     signal?: AbortSignal
   ): Promise<T> {
+    await this.pauseController?.waitUntilUnpaused(signal);
     const res = await fetch(`${this.config.ollamaUrl}/api/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -465,6 +470,7 @@ export class OllamaService {
     signal?: AbortSignal
   ): Promise<number[][]> {
     if (formattedInputs.length === 0) return [];
+    await this.pauseController?.waitUntilUnpaused(signal);
     const res = await fetch(`${this.config.ollamaUrl}/api/embed`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

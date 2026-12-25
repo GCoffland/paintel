@@ -51,6 +51,13 @@ export const ReactionInputSchema = Type.Union([
 ]);
 export type ReactionInput = Static<typeof ReactionInputSchema>;
 
+export const FeedStreamFilterSchema = Type.Union([
+  Type.Literal('unseen'),
+  Type.Literal('liked'),
+  Type.Literal('all'),
+]);
+export type FeedStreamFilter = Static<typeof FeedStreamFilterSchema>;
+
 export const CustomRuleModeSchema = Type.Union([
   Type.Literal('strict'),
   Type.Literal('permissive'),

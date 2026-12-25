@@ -31,6 +31,10 @@ export interface paths {
                             status: "ok" | "degraded";
                             version: string;
                             timestamp: string;
+                            ollama_pause: {
+                                paused: boolean;
+                                pause_until: string | null;
+                            };
                             services: {
                                 postgres: {
                                     ok: boolean;
@@ -99,6 +103,118 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/ollama/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Pause or resume outgoing paintel-api Ollama requests on an async latch without unloading VRAM models */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        paused: boolean;
+                        duration_mins?: number | null;
+                    };
+                };
+            };
+            responses: {
+                /** @description Default Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            paused: boolean;
+                            pause_until: string | null;
+                        };
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read global paintel system settings (default_poll_interval_mins) */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Default Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            default_poll_interval_mins: number;
+                        };
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update global paintel system settings (default_poll_interval_mins) */
+        patch: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        default_poll_interval_mins?: number;
+                    };
+                };
+            };
+            responses: {
+                /** @description Default Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            default_poll_interval_mins: number;
+                        };
+                    };
+                };
+            };
+        };
         trace?: never;
     };
     "/api/health/logs": {
@@ -489,6 +605,7 @@ export interface paths {
         get: {
             parameters: {
                 query?: {
+                    filter?: "unseen" | "liked" | "all";
                     limit?: number;
                     offset?: number;
                     as_of_ts?: string;
@@ -510,6 +627,12 @@ export interface paths {
                     content: {
                         "application/json": {
                             feed_slug: string;
+                            filter: "unseen" | "liked" | "all";
+                            counts: {
+                                unseen: number;
+                                liked: number;
+                                all: number;
+                            };
                             as_of_ts: string;
                             refresh_seed: number;
                             limit: number;
@@ -708,6 +831,7 @@ export interface paths {
                                 price: number | null;
                                 is_free: boolean;
                                 tags: string[];
+                                reaction?: ("veto" | "dislike" | "nudge" | "like" | "love") | null;
                                 is_bookmarked: boolean;
                             }[];
                         };
@@ -840,6 +964,67 @@ export interface paths {
         };
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/feeds/{slug}/dismiss-batch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Batch-dismiss visible unvoted cards on a feed (sets is_dismissed = true with reaction = null and 0 taste impact) */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    slug: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        item_ids: number[];
+                    };
+                };
+            };
+            responses: {
+                /** @description Default Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            ok: boolean;
+                            feed_slug: string;
+                            dismissed_count: number;
+                            item_ids: number[];
+                        };
+                    };
+                };
+                /** @description Default Response */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: string;
+                            message: string;
+                        };
+                    };
+                };
+            };
+        };
         delete?: never;
         options?: never;
         head?: never;
@@ -1278,8 +1463,9 @@ export interface paths {
                             default_lng: number | null;
                             reject_reason: string | null;
                             consecutive_failures: number;
+                            first_failing_at?: string | null;
                             empty_polls: number;
-                            poll_interval_mins: number;
+                            poll_interval_mins: number | null;
                             last_polled_at: string | null;
                             created_at: string;
                         }[];
@@ -1288,7 +1474,7 @@ export interface paths {
             };
         };
         put?: never;
-        /** Register a new scrape, RSS, or iCal source */
+        /** Register a new scrape, RSS, or iCal source (supports headless Miniflux auto-discovery) */
         post: {
             parameters: {
                 query?: never;
@@ -1301,13 +1487,13 @@ export interface paths {
                     "application/json": {
                         name: string;
                         url: string;
-                        source_type?: "scrape" | "rss" | "ical";
+                        source_type?: "auto" | ("scrape" | "rss" | "ical");
                         auto_tags?: string[];
                         timezone_hint?: string;
                         region_hint?: string | null;
                         default_lat?: number | null;
                         default_lng?: number | null;
-                        poll_interval_mins?: number;
+                        poll_interval_mins?: number | null;
                     };
                 };
             };
@@ -1333,8 +1519,9 @@ export interface paths {
                             default_lng: number | null;
                             reject_reason: string | null;
                             consecutive_failures: number;
+                            first_failing_at?: string | null;
                             empty_polls: number;
-                            poll_interval_mins: number;
+                            poll_interval_mins: number | null;
                             last_polled_at: string | null;
                             created_at: string;
                         };
@@ -1342,6 +1529,79 @@ export interface paths {
                 };
                 /** @description Default Response */
                 400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: string;
+                            message: string;
+                        };
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sources/import-opml": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Import OPML XML into headless Miniflux (POST /v1/import) and immediately sync subscribed feeds & unread entries */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": string | {
+                        opml_xml: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description Default Response */
+                202: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            accepted: boolean;
+                            job: string;
+                            job_id?: string;
+                            imported_feeds: number;
+                            total_feeds: number;
+                            message: string;
+                        };
+                    };
+                };
+                /** @description Default Response */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: string;
+                            message: string;
+                        };
+                    };
+                };
+                /** @description Default Response */
+                502: {
                     headers: {
                         [name: string]: unknown;
                     };
@@ -1373,7 +1633,7 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** Update or pause/reject a source (deletes Miniflux feed while keeping tombstone on RSS reject) */
+        /** Update or pause/reject a source (2-way syncs disabled/delete state with headless Miniflux) */
         patch: {
             parameters: {
                 query?: never;
@@ -1392,7 +1652,7 @@ export interface paths {
                         auto_tags?: string[];
                         timezone_hint?: string;
                         region_hint?: string | null;
-                        poll_interval_mins?: number;
+                        poll_interval_mins?: number | null;
                         is_verified_hub?: boolean;
                     };
                 };
@@ -1419,8 +1679,9 @@ export interface paths {
                             default_lng: number | null;
                             reject_reason: string | null;
                             consecutive_failures: number;
+                            first_failing_at?: string | null;
                             empty_polls: number;
-                            poll_interval_mins: number;
+                            poll_interval_mins: number | null;
                             last_polled_at: string | null;
                             created_at: string;
                         };

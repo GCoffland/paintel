@@ -3,6 +3,7 @@ import { describe, it, expect } from 'vitest';
 import { verifyBearerToken, verifyMinifluxHmac } from '../src/security/auth.js';
 import {
   compileFeedStreamSql,
+  compileFeedFilterCountsSql,
   compileCalendarEventsSql,
   compileFilterFunnelSql,
   type FeedRowForQuery,
@@ -275,6 +276,51 @@ describe('Read-Time Dynamic SQL Filter, Bayesian Log-Odds & Funnel Query Compile
         asOfTs: '2026-06-15T12:00:00.000Z',
       });
       assertSqlParamsBoundAndTyped(`${name}:funnel`, funnel.sql, funnel.values);
+
+      const filterCounts = compileFeedFilterCountsSql({
+        feed,
+        asOfTs: '2026-06-15T12:00:00.000Z',
+      });
+      assertSqlParamsBoundAndTyped(`${name}:filterCounts`, filterCounts.sql, filterCounts.values);
     }
+  });
+
+  it('compiles Inbox-style unseen (default), liked, and all filter predicates on compileFeedStreamSql', () => {
+    const defaultUnseen = compileFeedStreamSql({
+      feed: sampleFeed,
+      positivePrototypes: [],
+      negativePrototypes: [],
+      asOfTs: '2026-06-15T12:00:00.000Z',
+      refreshSeed: 1,
+      limit: 25,
+      offset: 0,
+    });
+    expect(defaultUnseen.sql).toContain('fi.reaction IS NULL');
+    expect(defaultUnseen.sql).toContain('NOT COALESCE(fi.is_dismissed, FALSE)');
+
+    const likedOnly = compileFeedStreamSql({
+      feed: sampleFeed,
+      positivePrototypes: [],
+      negativePrototypes: [],
+      asOfTs: '2026-06-15T12:00:00.000Z',
+      refreshSeed: 1,
+      limit: 25,
+      offset: 0,
+      filter: 'liked',
+    });
+    expect(likedOnly.sql).toContain("fi.reaction IN ('love', 'like', 'nudge')");
+
+    const allNonRejected = compileFeedStreamSql({
+      feed: sampleFeed,
+      positivePrototypes: [],
+      negativePrototypes: [],
+      asOfTs: '2026-06-15T12:00:00.000Z',
+      refreshSeed: 1,
+      limit: 25,
+      offset: 0,
+      filter: 'all',
+    });
+    expect(allNonRejected.sql).toContain("COALESCE(fi.reaction, '') NOT IN ('dislike', 'veto')");
+    expect(allNonRejected.sql).toContain('NOT COALESCE(fi.is_dismissed, FALSE)');
   });
 });

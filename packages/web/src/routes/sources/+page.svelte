@@ -28,10 +28,14 @@
   section="sources"
   tags={data.tags}
   sources={data.sources}
+  defaultPollIntervalMins={data.defaultPollIntervalMins}
   statusFilter={data.statusFilter}
   onStatusFilterChange={handleStatusChange}
   onTagsChanged={() => invalidate('paintel:tags')}
-  onSourcesChanged={() => invalidate('paintel:sources')}
+  onSourcesChanged={() => {
+    void invalidate('paintel:sources');
+    void invalidate('paintel:settings');
+  }}
 />
 
 <style>

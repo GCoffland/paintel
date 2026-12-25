@@ -1,6 +1,9 @@
 <script lang="ts">
   import '../app.css';
+  import { invalidate } from '$app/navigation';
   import { page } from '$app/state';
+  import { createPaintelClient, type OllamaPauseState } from '$lib/api/client.js';
+  import { formatPauseUntilLabel } from '$lib/ui-helpers.js';
   import {
     buildFeedSwitchHref,
     buildFeedViewHref,
@@ -9,6 +12,21 @@
   } from '$lib/url-state.js';
 
   let { data, children } = $props();
+  const client = createPaintelClient();
+
+  let pauseOverride = $state<OllamaPauseState | null>(null);
+  let pauseBusy = $state(false);
+  let pauseMenuOpen = $state(false);
+
+  // Sync local override whenever layout load data updates
+  $effect(() => {
+    void data.ollamaPause;
+    pauseOverride = null;
+  });
+
+  const ollamaPause = $derived<OllamaPauseState>(
+    pauseOverride ?? data.ollamaPause ?? { paused: false, pause_until: null }
+  );
 
   const activeSection = $derived(
     resolveActiveSection(page.url.pathname, page.url.searchParams)
@@ -32,14 +50,83 @@
       activeSection === 'map' ||
       activeSection === 'funnel'
   );
+
+  async function applyOllamaPause(paused: boolean, durationMins: number | null = null) {
+    pauseBusy = true;
+    pauseMenuOpen = false;
+    try {
+      const next = await client.setOllamaPause({
+        paused,
+        duration_mins: paused ? durationMins : null,
+      });
+      pauseOverride = next;
+      await invalidate('paintel:health');
+    } finally {
+      pauseBusy = false;
+    }
+  }
 </script>
+
+{#if ollamaPause.paused}
+  <div class="ollama-pause-banner" role="status">
+    <div class="pause-banner-copy">
+      <strong>⏸️ Ollama Processing Paused</strong>
+      <span>
+        {formatPauseUntilLabel(ollamaPause.pause_until)} · Models remain loaded in GPU VRAM; queued jobs &amp; RSS webhooks will drain automatically on resume.
+      </span>
+    </div>
+    <button
+      type="button"
+      class="resume-banner-btn"
+      disabled={pauseBusy}
+      onclick={() => applyOllamaPause(false)}
+    >
+      {pauseBusy ? 'Resuming…' : '▶️ Resume Ollama'}
+    </button>
+  </div>
+{/if}
 
 <div class="shell">
   <aside class="sidebar">
-    <a href="/" class="brand" data-sveltekit-noscroll>
-      <div class="brand-logo">◉ paintel</div>
-      <div class="brand-sub">Standing-Query World Model</div>
-    </a>
+    <div class="brand-head">
+      <a href="/" class="brand" data-sveltekit-noscroll>
+        <div class="brand-logo">◉ paintel</div>
+        <div class="brand-sub">Standing-Query World Model</div>
+      </a>
+
+      <div class="pause-ctrl-wrap">
+        {#if ollamaPause.paused}
+          <button
+            type="button"
+            class="mini-pause-btn paused"
+            disabled={pauseBusy}
+            title="Resume outgoing Ollama inference calls"
+            onclick={() => applyOllamaPause(false)}
+          >
+            ▶️ Resume Ollama
+          </button>
+        {:else}
+          <button
+            type="button"
+            class="mini-pause-btn"
+            disabled={pauseBusy}
+            title="Pause outgoing Ollama calls without unloading VRAM models"
+            onclick={() => (pauseMenuOpen = !pauseMenuOpen)}
+          >
+            ⏸️ Pause Ollama ▾
+          </button>
+          {#if pauseMenuOpen}
+            <div class="pause-popover" role="menu">
+              <div class="pause-pop-title">Pause GPU queue (keeps VRAM loaded)</div>
+              <button type="button" onclick={() => applyOllamaPause(true, 30)}>⏸️ For 30 minutes</button>
+              <button type="button" onclick={() => applyOllamaPause(true, 60)}>⏸️ For 1 hour</button>
+              <button type="button" onclick={() => applyOllamaPause(true, 240)}>⏸️ For 4 hours</button>
+              <button type="button" onclick={() => applyOllamaPause(true, null)}>⏸️ Until resumed</button>
+            </div>
+          {/if}
+        {/if}
+      </div>
+    </div>
 
     <div class="nav-section">
       <div class="sec-head">
@@ -147,6 +234,39 @@
 </div>
 
 <style>
+  .ollama-pause-banner {
+    position: sticky;
+    top: 0;
+    z-index: 60;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.55rem 1.2rem;
+    background: rgba(251, 191, 36, 0.16);
+    border-bottom: 1px solid rgba(251, 191, 36, 0.55);
+    backdrop-filter: blur(8px);
+    font-size: 0.84rem;
+    color: var(--text-primary);
+  }
+  .pause-banner-copy {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.55rem;
+  }
+  .pause-banner-copy strong {
+    color: var(--amber);
+  }
+  .resume-banner-btn {
+    background: rgba(52, 211, 153, 0.2);
+    border: 1px solid var(--emerald);
+    color: var(--emerald);
+    font-weight: 700;
+    font-size: 0.8rem;
+    padding: 0.3rem 0.7rem;
+  }
   .shell {
     display: grid;
     grid-template-columns: 260px minmax(0, 1fr);
@@ -163,7 +283,12 @@
     padding: 1.1rem 0.85rem;
     display: flex;
     flex-direction: column;
-    gap: 1.4rem;
+    gap: 1.3rem;
+  }
+  .brand-head {
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
   }
   .brand,
   .brand:hover {
@@ -180,6 +305,55 @@
   .brand-sub {
     font-size: 0.75rem;
     color: var(--text-muted);
+  }
+  .pause-ctrl-wrap {
+    position: relative;
+  }
+  .mini-pause-btn {
+    width: 100%;
+    text-align: left;
+    font-size: 0.78rem;
+    padding: 0.36rem 0.6rem;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    color: var(--text-secondary);
+  }
+  .mini-pause-btn.paused {
+    border-color: var(--emerald);
+    color: var(--emerald);
+    background: rgba(52, 211, 153, 0.14);
+    font-weight: 600;
+  }
+  .pause-popover {
+    position: absolute;
+    top: calc(100% + 5px);
+    left: 0;
+    right: 0;
+    z-index: 50;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-md);
+    padding: 0.35rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.55);
+  }
+  .pause-pop-title {
+    font-size: 0.68rem;
+    font-weight: 700;
+    color: var(--text-muted);
+    padding: 0.2rem 0.45rem;
+  }
+  .pause-popover button {
+    text-align: left;
+    border: none;
+    background: transparent;
+    font-size: 0.8rem;
+    padding: 0.38rem 0.5rem;
+  }
+  .pause-popover button:hover {
+    background: var(--bg-hover);
   }
   .nav-section {
     display: flex;

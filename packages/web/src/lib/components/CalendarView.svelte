@@ -9,6 +9,7 @@
     buildMonthGrid,
     buildWeekGrid,
     formatShortTime,
+    isLikedReaction,
   } from '$lib/ui-helpers.js';
   import {
     formatDateParamLocal,
@@ -142,9 +143,12 @@
         </div>
         <div class="cell-events">
           {#each byDate.get(cell.dateKey) ?? [] as ev}
-            <div class="ev-chip">
+            <div class={['ev-chip', isLikedReaction(ev.reaction) && 'ev-chip-liked']}>
               <div class="ev-top">
                 <span class="ev-time">
+                  {#if isLikedReaction(ev.reaction)}
+                    <span class="ev-heart" title="Liked event">❤️</span>
+                  {/if}
                   {#if ev.is_all_day}
                     All day
                   {:else}
@@ -196,6 +200,9 @@
           {#each unscheduled as u}
             <div class="unsched-row">
               <div>
+                {#if isLikedReaction(u.reaction)}
+                  <span title="Liked event">❤️ </span>
+                {/if}
                 <a href={u.url} target="_blank" rel="noopener noreferrer" class="unsched-title">
                   {u.title}
                 </a>
@@ -299,6 +306,12 @@
     border-radius: 4px;
     padding: 0.28rem 0.38rem;
     font-size: 0.75rem;
+  }
+  .ev-chip-liked {
+    border-left-color: var(--rose);
+  }
+  .ev-heart {
+    margin-right: 0.15rem;
   }
   .ev-top {
     display: flex;

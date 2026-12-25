@@ -12,6 +12,10 @@ import {
   countActiveAdvancedFilters,
   probabilityToPercent,
   percentToProbability,
+  formatPollIntervalShort,
+  isLikedReaction,
+  shouldRemoveCardFromFilterOnReaction,
+  formatPauseUntilLabel,
 } from '../src/lib/ui-helpers.js';
 
 describe('paintel-web Card & Calendar Pure UI Helpers', () => {
@@ -314,5 +318,42 @@ describe('paintel-web Card & Calendar Pure UI Helpers', () => {
     });
     expect(partialPayload.center_lat).toBeNull();
     expect(partialPayload.center_lng).toBeNull();
+  });
+
+  it('formats global vs custom source poll intervals, liked reactions, Inbox filter card removal, and Ollama pause countdown labels', () => {
+    expect(formatPollIntervalShort(null, 180)).toBe('Global (3h)');
+    expect(formatPollIntervalShort(null, 15)).toBe('Global (15m)');
+    expect(formatPollIntervalShort(1, 180)).toBe('1m');
+    expect(formatPollIntervalShort(60, 180)).toBe('1h');
+    expect(formatPollIntervalShort(180, 180)).toBe('3h');
+    expect(formatPollIntervalShort(1440, 180)).toBe('24h');
+    expect(formatPollIntervalShort(45, 180)).toBe('45m');
+
+    expect(isLikedReaction('love')).toBe(true);
+    expect(isLikedReaction('like')).toBe(true);
+    expect(isLikedReaction('nudge')).toBe(true);
+    expect(isLikedReaction('dislike')).toBe(false);
+    expect(isLikedReaction(null)).toBe(false);
+
+    // In 'unseen', any vote (like, dislike, veto) or standalone dismiss removes the card
+    expect(shouldRemoveCardFromFilterOnReaction('unseen', 'like', false)).toBe(true);
+    expect(shouldRemoveCardFromFilterOnReaction('unseen', 'dislike', false)).toBe(true);
+    expect(shouldRemoveCardFromFilterOnReaction('unseen', null, true)).toBe(true);
+    expect(shouldRemoveCardFromFilterOnReaction('unseen', null, false)).toBe(false);
+
+    // In 'liked', clearing or disliking removes the card, while switching like->love keeps it
+    expect(shouldRemoveCardFromFilterOnReaction('liked', 'love', false)).toBe(false);
+    expect(shouldRemoveCardFromFilterOnReaction('liked', null, false)).toBe(true);
+    expect(shouldRemoveCardFromFilterOnReaction('liked', 'dislike', false)).toBe(true);
+
+    // In 'all', liking keeps the card visible, while dismissing or disliking removes it
+    expect(shouldRemoveCardFromFilterOnReaction('all', 'like', false)).toBe(false);
+    expect(shouldRemoveCardFromFilterOnReaction('all', null, true)).toBe(true);
+    expect(shouldRemoveCardFromFilterOnReaction('all', 'dislike', false)).toBe(true);
+    expect(shouldRemoveCardFromFilterOnReaction('all', 'veto', false)).toBe(true);
+
+    const baseNow = Date.parse('2026-12-25T10:00:00.000Z');
+    expect(formatPauseUntilLabel(null, baseNow)).toBe('Until manually resumed');
+    expect(formatPauseUntilLabel('2026-12-25T10:30:00.000Z', baseNow)).toContain('30m');
   });
 });

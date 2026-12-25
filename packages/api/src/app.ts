@@ -8,6 +8,7 @@ import {
 import { Type } from '@sinclair/typebox';
 import {
   ENTITY_TYPES,
+  FeedStreamFilterSchema,
   PipelineStageSchema,
   applyCanopyVote,
   canonicalizeUrl,
@@ -24,7 +25,11 @@ import {
   type TastePrototype,
 } from '@paintel/shared';
 import type { ApiConfig } from './config.js';
-import { createDbPool, type DbPoolLike } from './db/pool.js';
+import {
+  createDbPool,
+  writeSystemSettingJson,
+  type DbPoolLike,
+} from './db/pool.js';
 import {
   BookmarkItemSchema,
   CalendarResponseSchema,
@@ -32,20 +37,27 @@ import {
   CancelJobResponseSchema,
   CreateSourceBodySchema,
   CreateTagBodySchema,
+  DismissBatchBodySchema,
+  DismissBatchResponseSchema,
   ErrorResponseSchema,
   FeedItemsResponseSchema,
   FeedSchema,
   FilterFunnelResponseSchema,
   HealthResponseSchema,
   HealthStageLogsResponseSchema,
+  ImportOpmlResponseSchema,
   JobAckSchema,
   JobsListResponseSchema,
   MapResponseSchema,
+  OllamaPauseStateSchema,
   PatchBookmarkBodySchema,
   PatchSourceBodySchema,
+  PatchSystemSettingsBodySchema,
+  PauseOllamaBodySchema,
   ReactBodySchema,
   ReactResponseSchema,
   SourceSchema,
+  SystemSettingsSchema,
   TagSchema,
   UpsertBookmarkBodySchema,
   UpsertFeedBodySchema,
@@ -54,6 +66,7 @@ import { verifyBearerToken, verifyMinifluxHmac } from './security/auth.js';
 import type { MinifluxEntry } from './services/external-clients.js';
 import {
   compileCalendarEventsSql,
+  compileFeedFilterCountsSql,
   compileFeedStreamSql,
   compileFilterFunnelSql,
   type FeedRowForQuery,
@@ -235,6 +248,7 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
   const ownsPool = !options.pool;
   const pool = options.pool ?? createDbPool(config.databaseUrl);
   const pipeline = new PipelineEngine(pool, config);
+  await pipeline.ollamaPause.loadFromDb().catch(() => {});
   const scheduler = new WorkerScheduler(pipeline);
 
   const app = Fastify({
@@ -264,6 +278,14 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
     }
   );
 
+  app.addContentTypeParser(
+    ['application/xml', 'text/xml', 'text/x-opml'],
+    { parseAs: 'string' },
+    (_req: FastifyRequest, body: string, done) => {
+      done(null, body);
+    }
+  );
+
   await app.register(cors, {
     origin: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
@@ -275,7 +297,7 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
       info: {
         title: 'paintel-api',
         description: 'Personal World-Model & Standing-Query Engine REST API',
-        version: '0.1.4',
+        version: '0.1.5',
       },
       components: {
         securitySchemes: {
@@ -312,6 +334,7 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
 
   app.addHook('onClose', async () => {
     scheduler.stop();
+    pipeline.ollamaPause.dispose();
     if (ownsPool) {
       await pool.end();
     }
@@ -414,8 +437,9 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
 
       return {
         status: pgOk && ollamaOk ? ('ok' as const) : ('degraded' as const),
-        version: '0.1.4',
+        version: '0.1.5',
         timestamp: new Date().toISOString(),
+        ollama_pause: pipeline.ollamaPause.getState(),
         services: {
           postgres: { ok: pgOk, latency_ms: pgLatency, detail: pgDetail },
           ollama: { ok: ollamaOk, latency_ms: ollamaLatency, detail: ollamaDetail },
@@ -445,6 +469,66 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
           source_id: r.source_id !== null ? Number(r.source_id) : null,
           message: String(r.message),
         })),
+      };
+    }
+  );
+
+  app.post(
+    '/api/ollama/pause',
+    {
+      schema: {
+        tags: ['system', 'health'],
+        summary: 'Pause or resume outgoing paintel-api Ollama requests on an async latch without unloading VRAM models',
+        body: PauseOllamaBodySchema,
+        response: { 200: OllamaPauseStateSchema },
+      },
+    },
+    async (req) => {
+      return pipeline.ollamaPause.setPause({
+        paused: req.body.paused,
+        duration_mins: req.body.duration_mins ?? null,
+      });
+    }
+  );
+
+  app.get(
+    '/api/settings',
+    {
+      schema: {
+        tags: ['system'],
+        summary: 'Read global paintel system settings (default_poll_interval_mins)',
+        response: { 200: SystemSettingsSchema },
+      },
+    },
+    async () => {
+      const defaultPoll = await pipeline.getGlobalDefaultPollIntervalMins();
+      return {
+        default_poll_interval_mins: defaultPoll,
+      };
+    }
+  );
+
+  app.patch(
+    '/api/settings',
+    {
+      schema: {
+        tags: ['system'],
+        summary: 'Update global paintel system settings (default_poll_interval_mins)',
+        body: PatchSystemSettingsBodySchema,
+        response: { 200: SystemSettingsSchema },
+      },
+    },
+    async (req) => {
+      if (req.body.default_poll_interval_mins !== undefined) {
+        await writeSystemSettingJson(
+          pool,
+          'default_poll_interval_mins',
+          req.body.default_poll_interval_mins
+        );
+      }
+      const defaultPoll = await pipeline.getGlobalDefaultPollIntervalMins();
+      return {
+        default_poll_interval_mins: defaultPoll,
       };
     }
   );
@@ -873,6 +957,7 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
         summary: 'Query ranked Feed Stream items with deterministic pagination',
         params: Type.Object({ slug: Type.String() }),
         querystring: Type.Object({
+          filter: Type.Optional(FeedStreamFilterSchema),
           limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100, default: 30 })),
           offset: Type.Optional(Type.Integer({ minimum: 0, default: 0 })),
           as_of_ts: Type.Optional(Type.String()),
@@ -889,6 +974,7 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
           .send({ error: 'NotFound', message: `Feed "${req.params.slug}" not found` });
       }
 
+      const filter = req.query.filter ?? 'unseen';
       const limit = req.query.limit ?? 30;
       const offset = req.query.offset ?? 0;
       const asOfTs = req.query.as_of_ts || new Date().toISOString();
@@ -902,14 +988,29 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
         refreshSeed,
         limit: limit + 1,
         offset,
+        filter,
+      });
+      const countsCompiled = compileFeedFilterCountsSql({
+        feed: loaded.feed,
+        asOfTs,
       });
 
-      const res = await pool.query<Record<string, any>>(compiled.sql, compiled.values);
+      const [res, countsRes] = await Promise.all([
+        pool.query<Record<string, any>>(compiled.sql, compiled.values),
+        pool.query<Record<string, any>>(countsCompiled.sql, countsCompiled.values),
+      ]);
       const hasMore = res.rows.length > limit;
       const pageRows = res.rows.slice(0, limit);
+      const countRow = countsRes.rows[0] ?? {};
 
       return {
         feed_slug: loaded.feed.slug,
+        filter,
+        counts: {
+          unseen: Number(countRow.unseen_count ?? 0),
+          liked: Number(countRow.liked_count ?? 0),
+          all: Number(countRow.all_count ?? 0),
+        },
         as_of_ts: asOfTs,
         refresh_seed: refreshSeed,
         limit,
@@ -1109,6 +1210,7 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
           price: r.price !== null && r.price !== undefined ? Number(r.price) : null,
           is_free: Boolean(r.is_free),
           tags: Array.isArray(r.tags) ? r.tags : [],
+          reaction: r.reaction ?? null,
           is_bookmarked: Boolean(r.is_bookmarked),
         })),
       };
@@ -1184,6 +1286,7 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
         refreshSeed: 0,
         limit: 150,
         offset: 0,
+        filter: 'all',
       });
 
       const res = await pool.query<Record<string, any>>(compiled.sql, compiled.values);
@@ -1221,8 +1324,56 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
   );
 
   // ---------------------------------------------------------------------------
-  // 4. Canopy Taste Prototype Reaction Transaction
+  // 4. Canopy Taste Prototype Reaction Transaction & Batch Page Dismissal
   // ---------------------------------------------------------------------------
+  app.post(
+    '/api/feeds/:slug/dismiss-batch',
+    {
+      schema: {
+        tags: ['feeds'],
+        summary: 'Batch-dismiss visible unvoted cards on a feed (sets is_dismissed = true with reaction = null and 0 taste impact)',
+        params: Type.Object({ slug: Type.String() }),
+        body: DismissBatchBodySchema,
+        response: { 200: DismissBatchResponseSchema, 404: ErrorResponseSchema },
+      },
+    },
+    async (req, reply) => {
+      const { slug } = req.params;
+      const uniqueIds = Array.from(
+        new Set(req.body.item_ids.map((id) => Math.trunc(id)).filter((id) => id > 0))
+      );
+
+      const feedLookup = await pool.query<{ id: number }>(
+        `SELECT id FROM feeds WHERE slug = $1::text`,
+        [slug]
+      );
+      if (feedLookup.rows.length === 0) {
+        return reply.code(404).send({ error: 'NotFound', message: `Feed "${slug}" not found` });
+      }
+      const feedId = Number(feedLookup.rows[0].id);
+
+      const dismissRes = await pool.query<{ item_id: number }>(
+        `INSERT INTO feed_interactions (feed_id, item_id, reaction, is_dismissed, updated_at)
+         SELECT $1::int, x::bigint, NULL::text, TRUE, NOW()
+         FROM unnest($2::bigint[]) AS x
+         ON CONFLICT (feed_id, item_id) DO UPDATE
+           SET is_dismissed = TRUE,
+               updated_at = NOW()
+         WHERE feed_interactions.reaction IS NULL
+         RETURNING item_id`,
+        [feedId, uniqueIds]
+      );
+
+      const dismissedIds = dismissRes.rows.map((r) => Number(r.item_id));
+      return {
+        ok: true,
+        feed_slug: slug,
+        dismissed_count: dismissedIds.length,
+        item_ids: dismissedIds,
+      };
+    }
+  );
+
   app.post(
     '/api/feeds/:slug/items/:id/react',
     {
@@ -1753,8 +1904,12 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
     default_lng: r.default_lng !== null && r.default_lng !== undefined ? Number(r.default_lng) : null,
     reject_reason: r.reject_reason ?? null,
     consecutive_failures: Number(r.consecutive_failures ?? 0),
+    first_failing_at: r.first_failing_at ? new Date(r.first_failing_at).toISOString() : null,
     empty_polls: Number(r.empty_polls ?? 0),
-    poll_interval_mins: Number(r.poll_interval_mins ?? 180),
+    poll_interval_mins:
+      r.poll_interval_mins !== null && r.poll_interval_mins !== undefined
+        ? Number(r.poll_interval_mins)
+        : null,
     last_polled_at: r.last_polled_at ? new Date(r.last_polled_at).toISOString() : null,
     created_at: new Date(r.created_at).toISOString(),
   });
@@ -1786,31 +1941,71 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
     {
       schema: {
         tags: ['sources'],
-        summary: 'Register a new scrape, RSS, or iCal source',
+        summary: 'Register a new scrape, RSS, or iCal source (supports headless Miniflux auto-discovery)',
         body: CreateSourceBodySchema,
         response: { 201: SourceSchema, 400: ErrorResponseSchema },
       },
     },
     async (req, reply) => {
       const b = req.body;
-      const canonUrl = canonicalizeUrl(b.url);
+      const rawTrimmed = safeStr(b.url);
+      const isWebcal = /^webcals?:\/\//i.test(rawTrimmed);
+      const httpNormalizedUrl = isWebcal
+        ? rawTrimmed.replace(/^webcals?:\/\//i, 'https://')
+        : rawTrimmed;
+
+      const canonUrl = canonicalizeUrl(httpNormalizedUrl);
       if (!canonUrl) {
         return reply.code(400).send({ error: 'BadRequest', message: 'Invalid http/https URL' });
       }
 
-      const inferredType =
-        b.source_type ||
-        (/\.ics$/i.test(new URL(canonUrl).pathname)
-          ? 'ical'
-          : /rss|atom|feed|\.xml$/i.test(canonUrl)
-            ? 'rss'
-            : 'scrape');
-      const tz = normalizeIanaTimezone(b.timezone_hint, 'America/Los_Angeles');
+      const requestedMode = b.source_type ?? 'auto';
+      const looksLikeIcs = isWebcal || /\.ics$/i.test(new URL(canonUrl).pathname);
 
+      let resolvedType: 'scrape' | 'rss' | 'ical' = 'scrape';
+      let finalUrl = canonUrl;
       let mfId: number | null = null;
-      if (inferredType === 'rss') {
-        mfId = await pipeline.miniflux.createFeed(canonUrl).catch(() => null);
+
+      if (requestedMode === 'ical' || (requestedMode === 'auto' && looksLikeIcs)) {
+        resolvedType = 'ical';
+      } else if (requestedMode === 'scrape') {
+        resolvedType = 'scrape';
+      } else if (requestedMode === 'rss') {
+        resolvedType = 'rss';
+        let feedUrlToSubscribe = canonUrl;
+        if (config.minifluxApiKey && !/\.xml$|\.rss$|\.atom$|\/feed\/?$/i.test(canonUrl)) {
+          const discovered = await pipeline.miniflux
+            .discoverSubscriptions(canonUrl)
+            .catch(() => []);
+          if (discovered.length > 0) {
+            feedUrlToSubscribe = canonicalizeUrl(discovered[0].url, canonUrl) ?? canonUrl;
+          }
+        }
+        finalUrl = feedUrlToSubscribe;
+        mfId = await pipeline.miniflux.createFeed(finalUrl).catch(() => null);
+      } else {
+        // requestedMode === 'auto' (Auto-Detect, Prefer RSS via Miniflux POST /v1/discover)
+        if (config.minifluxApiKey) {
+          const discovered = await pipeline.miniflux
+            .discoverSubscriptions(canonUrl)
+            .catch(() => []);
+          if (discovered.length > 0) {
+            const candidateFeedUrl = canonicalizeUrl(discovered[0].url, canonUrl) ?? canonUrl;
+            const createdMfId = await pipeline.miniflux
+              .createFeed(candidateFeedUrl)
+              .catch(() => null);
+            if (createdMfId !== null) {
+              resolvedType = 'rss';
+              finalUrl = candidateFeedUrl;
+              mfId = createdMfId;
+            }
+          }
+        } else if (/rss|atom|feed|\.xml$/i.test(canonUrl)) {
+          resolvedType = 'rss';
+        }
       }
+
+      const tz = normalizeIanaTimezone(b.timezone_hint, 'America/Los_Angeles');
 
       const validDefaultCoords = normalizeCoordinates(b.default_lat, b.default_lng);
       const coordsWkt = validDefaultCoords
@@ -1828,26 +2023,120 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
          ON CONFLICT (url) DO UPDATE SET
            name = EXCLUDED.name,
            source_type = EXCLUDED.source_type,
+           miniflux_feed_id = COALESCE(EXCLUDED.miniflux_feed_id, sources.miniflux_feed_id),
+           auto_tags = EXCLUDED.auto_tags,
+           timezone_hint = EXCLUDED.timezone_hint,
+           region_hint = EXCLUDED.region_hint,
+           default_coords = EXCLUDED.default_coords,
+           poll_interval_mins = EXCLUDED.poll_interval_mins,
            status = 'active',
            reject_reason = NULL,
-           consecutive_failures = 0
+           consecutive_failures = 0,
+           first_failing_at = NULL
          RETURNING *,
            CASE WHEN default_coords IS NOT NULL THEN ST_Y(default_coords::geometry) ELSE NULL END AS default_lat,
            CASE WHEN default_coords IS NOT NULL THEN ST_X(default_coords::geometry) ELSE NULL END AS default_lng`,
         [
           safeStr(b.name),
-          canonUrl,
-          inferredType,
+          finalUrl,
+          resolvedType,
           mfId,
           safeStrArray(b.auto_tags),
           tz,
           safeStr(b.region_hint) || null,
           coordsWkt,
-          b.poll_interval_mins ?? 180,
+          b.poll_interval_mins ?? null,
         ]
       );
 
-      return reply.code(201).send(mapSourceRow(res.rows[0]));
+      const savedRow = res.rows[0];
+      if (resolvedType === 'rss' && mfId !== null && savedRow) {
+        void pipeline.enqueuePollSingleSource(
+          {
+            id: Number(savedRow.id),
+            name: String(savedRow.name),
+            url: String(savedRow.url),
+            source_type: 'rss',
+            miniflux_feed_id: Number(mfId),
+            status: 'active',
+            is_verified_hub: Boolean(savedRow.is_verified_hub),
+            auto_tags: savedRow.auto_tags ?? [],
+            timezone_hint: tz,
+            region_hint: savedRow.region_hint ?? null,
+            default_lat:
+              savedRow.default_lat !== null && savedRow.default_lat !== undefined
+                ? Number(savedRow.default_lat)
+                : null,
+            default_lng:
+              savedRow.default_lng !== null && savedRow.default_lng !== undefined
+                ? Number(savedRow.default_lng)
+                : null,
+            last_markdown_hash: savedRow.last_markdown_hash ?? null,
+            consecutive_failures: 0,
+            first_failing_at: null,
+            empty_polls: 0,
+            poll_interval_mins:
+              savedRow.poll_interval_mins !== null && savedRow.poll_interval_mins !== undefined
+                ? Number(savedRow.poll_interval_mins)
+                : null,
+          },
+          { skipMinifluxRefresh: true }
+        );
+      }
+
+      return reply.code(201).send(mapSourceRow(savedRow));
+    }
+  );
+
+  app.post(
+    '/api/sources/import-opml',
+    {
+      schema: {
+        tags: ['sources', 'jobs'],
+        summary: 'Import OPML XML into headless Miniflux (POST /v1/import) and immediately sync subscribed feeds & unread entries',
+        body: Type.Union([
+          Type.String({ minLength: 10 }),
+          Type.Object({ opml_xml: Type.String({ minLength: 10 }) }),
+        ]),
+        response: {
+          202: ImportOpmlResponseSchema,
+          400: ErrorResponseSchema,
+          502: ErrorResponseSchema,
+        },
+      },
+    },
+    async (req, reply) => {
+      const rawXml =
+        typeof req.body === 'string'
+          ? req.body.trim()
+          : safeStr((req.body as { opml_xml?: string })?.opml_xml);
+      if (!rawXml || !/<opml\b/i.test(rawXml)) {
+        return reply.code(400).send({
+          error: 'BadRequest',
+          message: 'Body must contain valid OPML XML (<opml>…</opml>)',
+        });
+      }
+
+      try {
+        await pipeline.miniflux.importOpml(rawXml);
+      } catch (err) {
+        return reply.code(502).send({
+          error: 'MinifluxImportFailed',
+          message: (err as Error).message,
+        });
+      }
+
+      const feedSync = await pipeline.syncMinifluxFeedListNow();
+      const handle = pipeline.enqueueSyncMiniflux({ skipFeedListSync: true });
+
+      return reply.code(202).send({
+        accepted: true,
+        job: 'miniflux_opml_import',
+        job_id: handle.jobId,
+        imported_feeds: feedSync.importedFeeds,
+        total_feeds: feedSync.totalFeeds,
+        message: `Imported ${feedSync.importedFeeds} new RSS feed(s) from OPML (${feedSync.totalFeeds} total subscribed); reconciling unread entries`,
+      });
     }
   );
 
@@ -1856,7 +2145,7 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
     {
       schema: {
         tags: ['sources'],
-        summary: 'Update or pause/reject a source (deletes Miniflux feed while keeping tombstone on RSS reject)',
+        summary: 'Update or pause/reject a source (2-way syncs disabled/delete state with headless Miniflux)',
         params: Type.Object({ id: Type.Integer({ minimum: 1 }) }),
         body: PatchSourceBodySchema,
         response: { 200: SourceSchema, 404: ErrorResponseSchema },
@@ -1878,9 +2167,15 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
 
       const cur = existing.rows[0];
       let clearMinifluxId = false;
-      if (b.status === 'rejected' && cur.miniflux_feed_id !== null) {
-        await pipeline.miniflux.deleteFeed(Number(cur.miniflux_feed_id)).catch(() => {});
-        clearMinifluxId = true;
+      if (cur.miniflux_feed_id !== null) {
+        if (b.status === 'rejected') {
+          await pipeline.miniflux.deleteFeed(Number(cur.miniflux_feed_id)).catch(() => {});
+          clearMinifluxId = true;
+        } else if (cur.source_type === 'rss' && (b.status === 'paused' || b.status === 'active')) {
+          await pipeline.miniflux
+            .updateFeed(Number(cur.miniflux_feed_id), { disabled: b.status === 'paused' })
+            .catch(() => {});
+        }
       }
 
       const tz = b.timezone_hint
@@ -1896,9 +2191,10 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
            auto_tags = COALESCE($7::text[], auto_tags),
            timezone_hint = COALESCE($8::text, timezone_hint),
            region_hint = CASE WHEN $9::boolean THEN $10::text ELSE region_hint END,
-           poll_interval_mins = COALESCE($11::int, poll_interval_mins),
-           is_verified_hub = COALESCE($12::boolean, is_verified_hub),
-           consecutive_failures = CASE WHEN $3::text = 'active' THEN 0 ELSE consecutive_failures END
+           poll_interval_mins = CASE WHEN $11::boolean THEN $12::int ELSE poll_interval_mins END,
+           is_verified_hub = COALESCE($13::boolean, is_verified_hub),
+           consecutive_failures = CASE WHEN $3::text = 'active' THEN 0 ELSE consecutive_failures END,
+           first_failing_at = CASE WHEN $3::text = 'active' THEN NULL ELSE first_failing_at END
          WHERE id = $1::int
          RETURNING *,
            CASE WHEN default_coords IS NOT NULL THEN ST_Y(default_coords::geometry) ELSE NULL END AS default_lat,
@@ -1914,6 +2210,7 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
           tz,
           b.region_hint !== undefined,
           safeStr(b.region_hint) || null,
+          b.poll_interval_mins !== undefined,
           b.poll_interval_mins ?? null,
           b.is_verified_hub ?? null,
         ]

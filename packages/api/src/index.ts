@@ -1,12 +1,17 @@
 import { buildApiApp } from './app.js';
 import { loadApiConfig } from './config.js';
-import { createDbPool, verifyLiveSchemaNonDestructive } from './db/pool.js';
+import {
+  createDbPool,
+  runStartupMigrations,
+  verifyLiveSchemaNonDestructive,
+} from './db/pool.js';
 
 async function main(): Promise<void> {
   const config = loadApiConfig(process.env);
   const pool = createDbPool(config.databaseUrl);
 
   try {
+    await runStartupMigrations(pool);
     const schemaCheck = await verifyLiveSchemaNonDestructive(pool);
     if (!schemaCheck.ok) {
       console.warn(

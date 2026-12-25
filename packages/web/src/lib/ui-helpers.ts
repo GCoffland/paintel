@@ -591,3 +591,68 @@ export function buildWeekGrid(anchorDate: Date): {
     headerTitle: `${days[0].label} – ${days[6].label}`,
   };
 }
+
+export const POLL_INTERVAL_PRESETS: ReadonlyArray<{ mins: number; label: string }> = [
+  { mins: 1, label: '1m' },
+  { mins: 5, label: '5m' },
+  { mins: 15, label: '15m' },
+  { mins: 30, label: '30m' },
+  { mins: 60, label: '1h' },
+  { mins: 180, label: '3h' },
+  { mins: 720, label: '12h' },
+  { mins: 1440, label: '24h' },
+];
+
+export function formatMinutesCompact(mins: number): string {
+  const safe = Math.max(1, Math.round(mins));
+  if (safe % 60 === 0) {
+    return `${safe / 60}h`;
+  }
+  return `${safe}m`;
+}
+
+export function formatPollIntervalShort(
+  pollIntervalMins: number | null | undefined,
+  globalDefaultMins = 180
+): string {
+  if (pollIntervalMins === null || pollIntervalMins === undefined) {
+    return `Global (${formatMinutesCompact(globalDefaultMins)})`;
+  }
+  return formatMinutesCompact(pollIntervalMins);
+}
+
+export function isLikedReaction(reaction: string | null | undefined): boolean {
+  return reaction === 'love' || reaction === 'like' || reaction === 'nudge';
+}
+
+export function shouldRemoveCardFromFilterOnReaction(
+  filter: 'unseen' | 'liked' | 'all',
+  nextReaction: string | null | undefined,
+  nextDismissed: boolean
+): boolean {
+  if (filter === 'unseen') {
+    return Boolean(nextDismissed || (nextReaction !== null && nextReaction !== undefined));
+  }
+  if (filter === 'liked') {
+    return Boolean(nextDismissed || !isLikedReaction(nextReaction));
+  }
+  return Boolean(
+    nextDismissed || nextReaction === 'dislike' || nextReaction === 'veto'
+  );
+}
+
+export function formatPauseUntilLabel(
+  pauseUntilIso: string | null | undefined,
+  nowMs = Date.now()
+): string {
+  if (!pauseUntilIso) return 'Until manually resumed';
+  const untilMs = Date.parse(pauseUntilIso);
+  if (!Number.isFinite(untilMs)) return 'Until manually resumed';
+  const diffMins = Math.max(1, Math.round((untilMs - nowMs) / 60_000));
+  if (diffMins >= 60) {
+    const hrs = Math.floor(diffMins / 60);
+    const rem = diffMins % 60;
+    return rem > 0 ? `Resumes in ${hrs}h ${rem}m` : `Resumes in ${hrs}h`;
+  }
+  return `Resumes in ${diffMins}m`;
+}

@@ -97,6 +97,17 @@ export interface MinifluxFeed {
   disabled?: boolean;
 }
 
+export interface MinifluxCategory {
+  id: number;
+  title: string;
+}
+
+export interface MinifluxDiscoveredSubscription {
+  url: string;
+  title?: string;
+  type?: string;
+}
+
 export interface MinifluxEntry {
   id: number;
   feed_id: number;
@@ -174,17 +185,84 @@ export class MinifluxClient {
     }
   }
 
-  async createFeed(feedUrl: string, categoryId = 1, signal?: AbortSignal): Promise<number> {
+  async discoverSubscriptions(
+    targetUrl: string,
+    signal?: AbortSignal
+  ): Promise<MinifluxDiscoveredSubscription[]> {
+    if (!this.config.minifluxApiKey) return [];
+    const res = await fetch(`${this.config.minifluxUrl}/v1/discover`, {
+      method: 'POST',
+      headers: this.headers(),
+      signal: composeAbortSignal(20_000, signal),
+      body: JSON.stringify({ url: targetUrl }),
+    });
+    if (res.status === 404) {
+      return [];
+    }
+    if (!res.ok) {
+      throw new Error(`Miniflux POST /v1/discover failed: HTTP ${res.status}`);
+    }
+    const body = (await res.json()) as unknown;
+    if (!Array.isArray(body)) return [];
+    return body.filter(
+      (item): item is MinifluxDiscoveredSubscription =>
+        Boolean(item && typeof item === 'object' && typeof (item as any).url === 'string')
+    );
+  }
+
+  async ensureDefaultCategoryId(signal?: AbortSignal): Promise<number> {
+    if (!this.config.minifluxApiKey) return 1;
+    const listRes = await fetch(`${this.config.minifluxUrl}/v1/categories`, {
+      method: 'GET',
+      headers: this.headers(),
+      signal: composeAbortSignal(15_000, signal),
+    });
+    if (listRes.status === 404) {
+      return 1;
+    }
+    if (!listRes.ok) {
+      throw new Error(`Miniflux GET /v1/categories failed: HTTP ${listRes.status}`);
+    }
+    const categories = (await listRes.json()) as MinifluxCategory[];
+    if (Array.isArray(categories) && categories.length > 0) {
+      const preferred =
+        categories.find((c) => c.title?.toLowerCase() === 'paintel') ?? categories[0];
+      if (preferred?.id) return Number(preferred.id);
+    }
+
+    const createRes = await fetch(`${this.config.minifluxUrl}/v1/categories`, {
+      method: 'POST',
+      headers: this.headers(),
+      signal: composeAbortSignal(15_000, signal),
+      body: JSON.stringify({ title: 'paintel' }),
+    });
+    if (!createRes.ok) {
+      throw new Error(`Miniflux POST /v1/categories failed: HTTP ${createRes.status}`);
+    }
+    const created = (await createRes.json()) as { id?: number };
+    return Number(created.id || 1);
+  }
+
+  async createFeed(feedUrl: string, categoryId?: number, signal?: AbortSignal): Promise<number> {
+    const resolvedCategoryId =
+      categoryId !== undefined && categoryId !== null
+        ? categoryId
+        : await this.ensureDefaultCategoryId(signal).catch(() => 1);
+
     const res = await fetch(`${this.config.minifluxUrl}/v1/feeds`, {
       method: 'POST',
       headers: this.headers(),
       signal: composeAbortSignal(20_000, signal),
       body: JSON.stringify({
         feed_url: feedUrl,
-        category_id: categoryId,
+        category_id: resolvedCategoryId,
       }),
     });
     if (!res.ok) {
+      // Idempotent fallback if feed URL is already subscribed in Miniflux
+      const existing = await this.listFeeds(signal).catch(() => []);
+      const match = existing.find((f) => f.feed_url === feedUrl);
+      if (match?.id) return Number(match.id);
       throw new Error(`Miniflux POST /v1/feeds failed: HTTP ${res.status}`);
     }
     const body = (await res.json()) as { feed_id?: number };
@@ -192,6 +270,57 @@ export class MinifluxClient {
       throw new Error('Miniflux POST /v1/feeds returned no feed_id');
     }
     return body.feed_id;
+  }
+
+  async updateFeed(
+    minifluxFeedId: number,
+    patch: { disabled?: boolean; title?: string; category_id?: number },
+    signal?: AbortSignal
+  ): Promise<void> {
+    if (!this.config.minifluxApiKey) return;
+    const res = await fetch(`${this.config.minifluxUrl}/v1/feeds/${minifluxFeedId}`, {
+      method: 'PUT',
+      headers: this.headers(),
+      signal: composeAbortSignal(15_000, signal),
+      body: JSON.stringify(patch),
+    });
+    if (!res.ok && res.status !== 404) {
+      throw new Error(`Miniflux PUT /v1/feeds/${minifluxFeedId} failed: HTTP ${res.status}`);
+    }
+  }
+
+  async refreshFeed(minifluxFeedId: number, signal?: AbortSignal): Promise<void> {
+    if (!this.config.minifluxApiKey) return;
+    const res = await fetch(`${this.config.minifluxUrl}/v1/feeds/${minifluxFeedId}/refresh`, {
+      method: 'PUT',
+      headers: this.headers(),
+      signal: composeAbortSignal(30_000, signal),
+    });
+    if (!res.ok && res.status !== 404) {
+      throw new Error(
+        `Miniflux PUT /v1/feeds/${minifluxFeedId}/refresh failed: HTTP ${res.status}`
+      );
+    }
+  }
+
+  async importOpml(opmlXml: string, signal?: AbortSignal): Promise<{ message?: string }> {
+    if (!this.config.minifluxApiKey) {
+      throw new Error('Miniflux API key is not configured');
+    }
+    const res = await fetch(`${this.config.minifluxUrl}/v1/import`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/xml',
+        'X-Auth-Token': this.config.minifluxApiKey,
+      },
+      signal: composeAbortSignal(30_000, signal),
+      body: opmlXml,
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      throw new Error(`Miniflux POST /v1/import failed: HTTP ${res.status} ${errText.slice(0, 200)}`);
+    }
+    return (await res.json().catch(() => ({}))) as { message?: string };
   }
 
   async deleteFeed(minifluxFeedId: number, signal?: AbortSignal): Promise<void> {

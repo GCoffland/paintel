@@ -10,6 +10,23 @@ export type ActiveSection =
   | 'health';
 
 export type CalendarMode = 'month' | 'week';
+export type FeedStreamFilterMode = 'unseen' | 'liked' | 'all';
+
+export function parseStreamFilterParam(
+  raw: string | null | undefined
+): FeedStreamFilterMode {
+  if (raw === 'liked' || raw === 'all' || raw === 'unseen') return raw;
+  return 'unseen';
+}
+
+export function buildStreamFilterHref(
+  feedSlug: string,
+  filter: FeedStreamFilterMode
+): string {
+  const encoded = encodeURIComponent(feedSlug);
+  if (filter === 'unseen') return `/feeds/${encoded}`;
+  return `/feeds/${encoded}?filter=${encodeURIComponent(filter)}`;
+}
 
 const DATE_PARAM_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
@@ -118,7 +135,10 @@ export function buildFeedViewHref(
   currentUrl?: URL
 ): string {
   const encoded = encodeURIComponent(feedSlug);
-  if (view === 'stream') return `/feeds/${encoded}`;
+  if (view === 'stream') {
+    const filter = parseStreamFilterParam(currentUrl?.searchParams.get('filter'));
+    return buildStreamFilterHref(feedSlug, filter);
+  }
   if (view === 'funnel') return `/feeds/${encoded}?view=funnel`;
   if (view === 'map') {
     const qs = new URLSearchParams({ feed: feedSlug });

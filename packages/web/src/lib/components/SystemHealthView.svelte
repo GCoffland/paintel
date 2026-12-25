@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { invalidate } from '$app/navigation';
   import {
     createPaintelClient,
     type HealthData,
@@ -11,6 +12,7 @@
     getPipelineStageMeta,
     shouldAutoPollJobs,
   } from '$lib/pipeline-stages.js';
+  import { formatPauseUntilLabel } from '$lib/ui-helpers.js';
   import InfoTooltip from './InfoTooltip.svelte';
 
   interface Props {
@@ -35,6 +37,7 @@
   let stoppingIds = $state<Record<string, boolean>>({});
   let stoppingAll = $state(false);
   let backfillingGeo = $state(false);
+  let togglingPause = $state(false);
   let nowMs = $state(Date.now());
 
   let expandedStage = $state<string | null>(null);
@@ -114,6 +117,24 @@
     }
   }
 
+  async function handleSetOllamaPause(paused: boolean, durationMins: number | null = null) {
+    togglingPause = true;
+    try {
+      const next = await client.setOllamaPause({
+        paused,
+        duration_mins: paused ? durationMins : null,
+      });
+      actionToast = next.paused
+        ? `Paused outgoing Ollama requests (${formatPauseUntilLabel(next.pause_until, nowMs)}). Resident VRAM models remain loaded.`
+        : 'Resumed Ollama processing — draining held tasks.';
+      await Promise.all([refreshAll(true), invalidate('paintel:health')]);
+    } catch (err) {
+      liveErr = (err as Error).message;
+    } finally {
+      togglingPause = false;
+    }
+  }
+
   async function toggleStageLogs(stage: string) {
     if (expandedStage === stage) {
       expandedStage = null;
@@ -176,6 +197,24 @@
       {/if}
     </div>
     <div class="head-actions">
+      {#if health?.ollama_pause?.paused}
+        <button
+          type="button"
+          class="btn-primary"
+          disabled={togglingPause}
+          onclick={() => handleSetOllamaPause(false)}
+        >
+          ▶️ Resume Ollama ({formatPauseUntilLabel(health.ollama_pause.pause_until, nowMs)})
+        </button>
+      {:else}
+        <div class="pause-inline-group">
+          <span class="sub">⏸️ Pause Ollama:</span>
+          <button type="button" disabled={togglingPause} onclick={() => handleSetOllamaPause(true, 30)}>30m</button>
+          <button type="button" disabled={togglingPause} onclick={() => handleSetOllamaPause(true, 60)}>1h</button>
+          <button type="button" disabled={togglingPause} onclick={() => handleSetOllamaPause(true, 240)}>4h</button>
+          <button type="button" disabled={togglingPause} onclick={() => handleSetOllamaPause(true, null)}>Until resumed</button>
+        </div>
+      {/if}
       <button type="button" onclick={handleGeocodeBackfill} disabled={backfillingGeo}>
         {backfillingGeo ? 'Enqueuing…' : '📍 Retry Missing Geocodes'}
       </button>
@@ -562,6 +601,20 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 0.65rem;
+  }
+  .pause-inline-group {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.3rem;
+    padding: 0.2rem 0.5rem;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+  }
+  .pause-inline-group button {
+    padding: 0.22rem 0.48rem;
+    font-size: 0.76rem;
   }
   .head-bar h2 {
     margin: 0;

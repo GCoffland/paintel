@@ -518,12 +518,31 @@ describe('paintel-api Fastify OpenAPI 3.1 Server & Endpoints', () => {
     for (const url of [
       '/api/feeds/local-events/calendar?view_start=2026-07-01T00:00:00.000Z&view_end=2026-07-31T23:59:59.000Z',
       '/api/feeds/local-events/items?limit=20&offset=0',
+      '/api/feeds/local-events/items?filter=liked&limit=20&offset=0',
+      '/api/feeds/local-events/items?filter=all&limit=20&offset=0',
       '/api/feeds/local-events/map',
       '/api/feeds/local-events/funnel',
     ]) {
       const res = await app.inject({ method: 'GET', url, headers });
       expect(res.statusCode, `GET ${url} failed: ${res.body}`).toBe(200);
+      if (url.includes('/items?limit=20')) {
+        expect(res.json().filter).toBe('unseen');
+        expect(res.json().counts).toEqual({ unseen: 0, liked: 0, all: 0 });
+      }
+      if (url.includes('filter=liked')) {
+        expect(res.json().filter).toBe('liked');
+      }
     }
+
+    const dismissBatchRes = await app.inject({
+      method: 'POST',
+      url: '/api/feeds/local-events/dismiss-batch',
+      headers,
+      payload: { item_ids: [101, 102] },
+    });
+    expect(dismissBatchRes.statusCode).toBe(200);
+    expect(dismissBatchRes.json().ok).toBe(true);
+
     expect(executedQueries.length).toBeGreaterThanOrEqual(8);
     await app.close();
 

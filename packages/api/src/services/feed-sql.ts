@@ -1,4 +1,4 @@
-import type { CustomRule, EntityType } from '@paintel/shared';
+import type { CustomRule, EntityType, FeedStreamFilter } from '@paintel/shared';
 
 export interface FeedRowForQuery {
   id: number;
@@ -249,6 +249,7 @@ export interface CompileFeedStreamInput {
   refreshSeed: number;
   limit: number;
   offset: number;
+  filter?: FeedStreamFilter;
   forAlerts?: boolean;
   skipCustomRules?: boolean;
 }
@@ -335,6 +336,17 @@ export function compileFeedStreamSql(input: CompileFeedStreamInput): CompiledSql
   }
 
   const rulesPredicate = input.skipCustomRules ? 'TRUE' : frags.customRulesPred;
+  const effectiveFilter: FeedStreamFilter =
+    input.filter ?? (input.forAlerts || input.skipCustomRules ? 'all' : 'unseen');
+
+  let streamInteractionPred: string;
+  if (effectiveFilter === 'unseen') {
+    streamInteractionPred = `(i.expires_at IS NULL OR i.expires_at > ${asOfParam}::timestamptz) AND fi.reaction IS NULL AND NOT COALESCE(fi.is_dismissed, FALSE)`;
+  } else if (effectiveFilter === 'liked') {
+    streamInteractionPred = `(i.expires_at IS NULL OR i.expires_at > ${asOfParam}::timestamptz) AND fi.reaction IN ('love', 'like', 'nudge')`;
+  } else {
+    streamInteractionPred = frags.liveAndInteractionPred;
+  }
 
   const sql = `${frags.cteSql ? frags.cteSql + '\n' : ''}SELECT *
 FROM (
@@ -392,7 +404,7 @@ FROM (
     LEFT JOIN feed_interactions fi ON fi.feed_id = ${feedIdParam}::int AND fi.item_id = i.id
     LEFT JOIN bookmarks b ON b.item_id = i.id
     ${frags.customRulesJoinSql}
-    WHERE ${frags.liveAndInteractionPred}
+    WHERE ${streamInteractionPred}
       AND ${frags.typesPred}
       AND ${frags.tagsPred}
       AND ${frags.keywordsPred}
@@ -523,6 +535,44 @@ FROM items i
 LEFT JOIN feed_interactions fi ON fi.feed_id = ${feedIdParam}::int AND fi.item_id = i.id
 ${frags.customRulesJoinSql}
 WHERE ${c1}`;
+
+  assertValidParameterizedSql(sql, values);
+  return { sql, values };
+}
+
+export function compileFeedFilterCountsSql(input: {
+  feed: FeedRowForQuery;
+  asOfTs: string;
+}): CompiledSql {
+  const values: unknown[] = [];
+  const addParam = (v: unknown): string => {
+    values.push(v);
+    return `$${values.length}`;
+  };
+
+  const feedIdParam = addParam(input.feed.id);
+  const asOfParam = addParam(input.asOfTs);
+  const frags = buildHardFilterFragments(input.feed, asOfParam, feedIdParam, addParam);
+
+  const sql = `${frags.cteSql ? frags.cteSql + '\n' : ''}SELECT
+  COUNT(*) FILTER (WHERE fi.reaction IS NULL AND NOT COALESCE(fi.is_dismissed, FALSE))::int AS unseen_count,
+  COUNT(*) FILTER (WHERE fi.reaction IN ('love', 'like', 'nudge'))::int AS liked_count,
+  COUNT(*) FILTER (WHERE NOT COALESCE(fi.is_dismissed, FALSE) AND COALESCE(fi.reaction, '') NOT IN ('dislike', 'veto'))::int AS all_count
+FROM items i
+LEFT JOIN feed_interactions fi ON fi.feed_id = ${feedIdParam}::int AND fi.item_id = i.id
+${frags.customRulesJoinSql}
+WHERE (i.expires_at IS NULL OR i.expires_at > ${asOfParam}::timestamptz)
+  AND (
+    (NOT COALESCE(fi.is_dismissed, FALSE) AND COALESCE(fi.reaction, '') NOT IN ('dislike', 'veto'))
+    OR fi.reaction IN ('love', 'like', 'nudge')
+  )
+  AND ${frags.typesPred}
+  AND ${frags.tagsPred}
+  AND ${frags.keywordsPred}
+  AND ${frags.geoPred}
+  AND ${frags.pricePred}
+  AND ${frags.temporalStreamPred}
+  AND ${frags.customRulesPred}`;
 
   assertValidParameterizedSql(sql, values);
   return { sql, values };

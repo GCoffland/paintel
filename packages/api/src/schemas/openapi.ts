@@ -3,6 +3,7 @@ import {
   CustomRuleModeSchema,
   CustomRuleSchema,
   EntityTypeSchema,
+  FeedStreamFilterSchema,
   JobOutcomeSchema,
   JobStatusSchema,
   JobTypeSchema,
@@ -24,10 +25,31 @@ export const ServiceHeartbeatSchema = Type.Object({
   detail: Type.Optional(Type.String()),
 });
 
+export const OllamaPauseStateSchema = Type.Object({
+  paused: Type.Boolean(),
+  pause_until: Type.Union([Type.String(), Type.Null()]),
+});
+
+export const PauseOllamaBodySchema = Type.Object({
+  paused: Type.Boolean(),
+  duration_mins: Type.Optional(
+    Type.Union([Type.Number({ exclusiveMinimum: 0, maximum: 43200 }), Type.Null()])
+  ),
+});
+
+export const SystemSettingsSchema = Type.Object({
+  default_poll_interval_mins: Type.Integer({ minimum: 1, maximum: 10080 }),
+});
+
+export const PatchSystemSettingsBodySchema = Type.Object({
+  default_poll_interval_mins: Type.Optional(Type.Integer({ minimum: 1, maximum: 10080 })),
+});
+
 export const HealthResponseSchema = Type.Object({
   status: Type.Union([Type.Literal('ok'), Type.Literal('degraded')]),
   version: Type.String(),
   timestamp: Type.String(),
+  ollama_pause: OllamaPauseStateSchema,
   services: Type.Object({
     postgres: ServiceHeartbeatSchema,
     ollama: ServiceHeartbeatSchema,
@@ -178,14 +200,33 @@ export const FeedItemCardSchema = Type.Object({
   }),
 });
 
+export const FeedFilterCountsSchema = Type.Object({
+  unseen: Type.Number(),
+  liked: Type.Number(),
+  all: Type.Number(),
+});
+
 export const FeedItemsResponseSchema = Type.Object({
   feed_slug: Type.String(),
+  filter: FeedStreamFilterSchema,
+  counts: FeedFilterCountsSchema,
   as_of_ts: Type.String(),
   refresh_seed: Type.Number(),
   limit: Type.Number(),
   offset: Type.Number(),
   has_more: Type.Boolean(),
   items: Type.Array(FeedItemCardSchema),
+});
+
+export const DismissBatchBodySchema = Type.Object({
+  item_ids: Type.Array(Type.Integer({ minimum: 1 }), { minItems: 1, maxItems: 200 }),
+});
+
+export const DismissBatchResponseSchema = Type.Object({
+  ok: Type.Boolean(),
+  feed_slug: Type.String(),
+  dismissed_count: Type.Number(),
+  item_ids: Type.Array(Type.Number()),
 });
 
 export const FilterFunnelResponseSchema = Type.Object({
@@ -233,6 +274,7 @@ export const UnscheduledEventSchema = Type.Object({
   price: Type.Union([Type.Number(), Type.Null()]),
   is_free: Type.Boolean(),
   tags: Type.Array(Type.String()),
+  reaction: Type.Optional(Type.Union([ReactionTypeSchema, Type.Null()])),
   is_bookmarked: Type.Boolean(),
 });
 
@@ -345,22 +387,39 @@ export const SourceSchema = Type.Object({
   default_lng: Type.Union([Type.Number(), Type.Null()]),
   reject_reason: Type.Union([Type.String(), Type.Null()]),
   consecutive_failures: Type.Number(),
+  first_failing_at: Type.Optional(Type.Union([Type.String(), Type.Null()])),
   empty_polls: Type.Number(),
-  poll_interval_mins: Type.Number(),
+  poll_interval_mins: Type.Union([Type.Number(), Type.Null()]),
   last_polled_at: Type.Union([Type.String(), Type.Null()]),
   created_at: Type.String(),
 });
 
+export const CreateSourceTypeInputSchema = Type.Union([
+  Type.Literal('auto'),
+  SourceTypeSchema,
+]);
+
 export const CreateSourceBodySchema = Type.Object({
   name: Type.String({ minLength: 1, maxLength: 140 }),
   url: Type.String({ minLength: 4 }),
-  source_type: Type.Optional(SourceTypeSchema),
+  source_type: Type.Optional(CreateSourceTypeInputSchema),
   auto_tags: Type.Optional(Type.Array(Type.String())),
   timezone_hint: Type.Optional(Type.String()),
   region_hint: Type.Optional(Type.Union([Type.String(), Type.Null()])),
   default_lat: Type.Optional(Type.Union([Type.Number({ minimum: -90, maximum: 90 }), Type.Null()])),
   default_lng: Type.Optional(Type.Union([Type.Number({ minimum: -180, maximum: 180 }), Type.Null()])),
-  poll_interval_mins: Type.Optional(Type.Integer({ minimum: 15, maximum: 10080 })),
+  poll_interval_mins: Type.Optional(
+    Type.Union([Type.Integer({ minimum: 1, maximum: 10080 }), Type.Null()])
+  ),
+});
+
+export const ImportOpmlResponseSchema = Type.Object({
+  accepted: Type.Boolean(),
+  job: Type.String(),
+  job_id: Type.Optional(Type.String()),
+  imported_feeds: Type.Number(),
+  total_feeds: Type.Number(),
+  message: Type.String(),
 });
 
 export const PatchSourceBodySchema = Type.Object({
@@ -370,7 +429,9 @@ export const PatchSourceBodySchema = Type.Object({
   auto_tags: Type.Optional(Type.Array(Type.String())),
   timezone_hint: Type.Optional(Type.String()),
   region_hint: Type.Optional(Type.Union([Type.String(), Type.Null()])),
-  poll_interval_mins: Type.Optional(Type.Integer({ minimum: 15, maximum: 10080 })),
+  poll_interval_mins: Type.Optional(
+    Type.Union([Type.Integer({ minimum: 1, maximum: 10080 }), Type.Null()])
+  ),
   is_verified_hub: Type.Optional(Type.Boolean()),
 });
 

@@ -20,9 +20,9 @@ Read this file before modifying any code, SQL queries, OpenAPI schemas, backgrou
      - `chk_non_event_no_schedule`: `entity_type = 'event' OR (starts_at IS NULL AND ends_at IS NULL AND rrule IS NULL AND rrule_until IS NULL)`
      - `chk_price_non_negative`: `price IS NULL OR price >= 0`
      - `media` items MUST always have `summary = NULL` (memes render image-only; put descriptive text in `attributes.vibe`).
-3. **Single-Chat-Model Ollama Discipline:**
+3. **Single-Chat-Model Ollama Discipline & VRAM-Preserving Pause Latch (`OllamaPauseController`):**
    - **NEVER mix two different chat model tags** across extraction, vision OCR, custom-rule verification, or tag backfill—doing so causes repeated model swaps in GPU memory. Always use the single configured `config.ollamaChatModel` (`OLLAMA_CHAT_MODEL`) alongside `config.ollamaEmbedModel` (`OLLAMA_EMBED_MODEL`, `1024-dim`).
-   - Only inspect `GET /api/ps` read-only (`OllamaService.getPs()`) to check loaded models and active `num_ctx`.
+   - **NEVER send `keep_alive: 0` or unload models from Ollama** when pausing GPU work: `OllamaPauseController` (`packages/api/src/services/ollama-pause.ts`, persisted in `system_settings`) strictly holds `paintel-api`'s outgoing `/api/chat` and `/api/embed` calls on an async latch while keeping `GET /api/ps` unblocked so resident VRAM state stays untouched.
 4. **Strict Client / Backend Decoupling (`paintel-api` vs `paintel-web` & Mobile Clients):**
    - `paintel-api` owns **100%** of PostgreSQL access, background workers, floating `rrule.js` calendar occurrence expansion, and Bayesian/Canopy ranking math, exposing `GET /openapi.json` (OpenAPI 3.1.0).
    - `paintel-web` (and mobile clients) MUST hold **zero PostgreSQL credentials** and **zero duplicated `rrule` or Bayesian ranking math**.
@@ -80,7 +80,7 @@ Read this file before modifying any code, SQL queries, OpenAPI schemas, backgrou
 ### H. Live `JobManager`, True `AbortSignal` Socket Cancellation & Decoupled Scout (`packages/api/src/workers/job-manager.ts`, `pipeline.ts`)
 - **Serialized Queue Without Recursive Deadlock:** `PipelineEngine.jobs` (`JobManager`, `maxConcurrent = 1`, 15-item history ring buffer) serializes background GPU/scrape work so concurrent triggers never thrash GPU memory. Top-level public methods enqueue jobs while internal sub-steps (`*Internal(..., ctx)`) reuse the active `JobExecutionContext` (`ctx.signal`, `ctx.update(...)`)—**NEVER** call `jobs.enqueue*` and `await` inside an already-running job callback!
 - **True In-Flight Socket Cancellation & Non-Penalizing Aborts:** Always pass `ctx.signal` (`composeAbortSignal` / `abortableSleep` / `ssrfSafeFetch(..., { signal })`) into Ollama, Firecrawl, SearXNG, Miniflux, Nominatim, and SSRF-guarded HTTP calls, and begin every `catch (err)` block with `if (isAbortError(err)) throw err;` so user cancellation closes HTTP sockets immediately without incrementing `sources.consecutive_failures`.
-- **Decoupled Auto-Scout & Paced Scheduled Polling:** `POST /api/jobs/scout` only discovers and registers sources (never triggering an immediate bulk scrape storm), while scheduled `pollAllDueSources(false)` batches at most 3 due sources per 5-minute tick (use `POST /api/sources/:id/poll` to test a single source on demand).
+- **Decoupled Auto-Scout, 60s Global/Override Polling & 24h Exponential Backoff (`packages/api/src/workers/source-backoff.ts`):** `POST /api/jobs/scout` only discovers and registers sources, `WorkerScheduler` checks due sources every 60s (skipping scheduled scrapes/scouts while `OllamaPauseController.isPaused()`), `sources.poll_interval_mins IS NULL` follows `system_settings.default_poll_interval_mins`, and scrape/iCal failures apply `LEAST(360, effective_interval * power(2, LEAST(consecutive_failures, 6)))` backoff—only auto-pausing when BOTH `consecutive_failures >= 6` AND `(NOW() - first_failing_at) >= INTERVAL '24 hours'`.
 
 ---
 

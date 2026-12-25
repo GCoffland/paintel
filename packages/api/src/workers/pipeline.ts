@@ -21,7 +21,12 @@ import {
   type ItemRecordShape,
 } from '@paintel/shared';
 import type { ApiConfig } from '../config.js';
-import { logPipelineEvent, type DbPoolLike } from '../db/pool.js';
+import {
+  DEFAULT_POLL_INTERVAL_MINS,
+  logPipelineEvent,
+  readSystemSettingJson,
+  type DbPoolLike,
+} from '../db/pool.js';
 import { ssrfSafeFetch, ssrfSafeFetchImage } from '../security/ssrf-guard.js';
 import {
   FirecrawlClient,
@@ -43,11 +48,13 @@ import {
   type GeocoderProvider,
   type GeocoderService,
 } from '../services/geocoder/index.js';
+import { OllamaPauseController } from '../services/ollama-pause.js';
 import {
   OllamaService,
   kvArrayToAttributes,
   type ExtractedRawItem,
 } from '../services/ollama.js';
+import { evaluateSourceFailureBackoff } from './source-backoff.js';
 import {
   classifySeenUrlState,
   compileNaturalScoutPhrases,
@@ -75,8 +82,9 @@ export interface SourceRow {
   default_lng: number | null;
   last_markdown_hash: string | null;
   consecutive_failures: number;
+  first_failing_at?: string | null;
   empty_polls: number;
-  poll_interval_mins: number;
+  poll_interval_mins: number | null;
 }
 
 interface CandidatePrePersist {
@@ -94,6 +102,7 @@ export interface MinifluxSyncSummary {
 }
 
 export class PipelineEngine {
+  public readonly ollamaPause: OllamaPauseController;
   public readonly ollama: OllamaService;
   public readonly firecrawl: FirecrawlClient;
   public readonly miniflux: MinifluxClient;
@@ -107,13 +116,24 @@ export class PipelineEngine {
     public readonly config: ApiConfig,
     geocoderProvider?: GeocoderProvider
   ) {
-    this.ollama = new OllamaService(config);
+    this.ollamaPause = new OllamaPauseController(pool);
+    this.ollama = new OllamaService(config, this.ollamaPause);
     this.firecrawl = new FirecrawlClient(config);
     this.miniflux = new MinifluxClient(config);
     this.searxng = new SearxngClient(config);
     this.ntfy = new NtfyClient(config);
     this.geocoder = createGeocoderService(pool, config, geocoderProvider);
     this.jobs = new JobManager(1, 15);
+  }
+
+  public async getGlobalDefaultPollIntervalMins(): Promise<number> {
+    const raw = await readSystemSettingJson<unknown>(
+      this.pool,
+      'default_poll_interval_mins',
+      DEFAULT_POLL_INTERVAL_MINS
+    );
+    const n = typeof raw === 'number' ? raw : Number(raw);
+    return Number.isFinite(n) && n >= 1 ? Math.round(n) : DEFAULT_POLL_INTERVAL_MINS;
   }
 
   public getActiveJobsCount(): number {
@@ -900,15 +920,22 @@ export class PipelineEngine {
     const scrapeRes = await this.firecrawl.scrape(source.url, ctx.signal);
 
     if (!scrapeRes.ok) {
-      const nextFailures = source.consecutive_failures + 1;
-      const nextStatus = nextFailures >= 5 ? 'paused' : source.status;
+      const globalDefaultMins = await this.getGlobalDefaultPollIntervalMins();
+      const backoff = evaluateSourceFailureBackoff({
+        pollIntervalMins: source.poll_interval_mins,
+        globalDefaultMins,
+        prevConsecutiveFailures: source.consecutive_failures,
+        prevFirstFailingAt: source.first_failing_at ?? null,
+      });
+      const nextStatus = backoff.shouldAutoPause ? 'paused' : source.status;
       await this.pool.query(
         `UPDATE sources
          SET consecutive_failures = $2::int,
+             first_failing_at = COALESCE(first_failing_at, $4::timestamptz),
              status = $3::text,
              last_polled_at = NOW()
          WHERE id = $1::int`,
-        [source.id, nextFailures, nextStatus]
+        [source.id, backoff.consecutiveFailures, nextStatus, backoff.firstFailingAt]
       );
       await logPipelineEvent(this.pool, {
         stage: 'scrape',
@@ -916,13 +943,22 @@ export class PipelineEngine {
         source_id: source.id,
         duration_ms: Date.now() - startMs,
         message: scrapeRes.errorReason ?? 'Firecrawl scrape failed',
-        details: { consecutive_failures: nextFailures, status: nextStatus },
+        details: {
+          consecutive_failures: backoff.consecutiveFailures,
+          retry_delay_mins: backoff.retryDelayMins,
+          first_failing_at: backoff.firstFailingAt,
+          status: nextStatus,
+        },
       });
-      return `Scrape failed (${scrapeRes.errorReason ?? 'HTTP error'})`;
+      return `Scrape failed (${scrapeRes.errorReason ?? 'HTTP error'}; retry in ${backoff.retryDelayMins}m)`;
     }
 
     await this.pool.query(
-      `UPDATE sources SET consecutive_failures = 0, last_polled_at = NOW() WHERE id = $1::int`,
+      `UPDATE sources
+       SET consecutive_failures = 0,
+           first_failing_at = NULL,
+           last_polled_at = NOW()
+       WHERE id = $1::int`,
       [source.id]
     );
 
@@ -1192,6 +1228,7 @@ export class PipelineEngine {
       await this.pool.query(
         `UPDATE sources
          SET consecutive_failures = 0,
+             first_failing_at = NULL,
              last_polled_at = NOW(),
              empty_polls = CASE WHEN $2::int = 0 THEN empty_polls + 1 ELSE 0 END
          WHERE id = $1::int`,
@@ -1211,13 +1248,22 @@ export class PipelineEngine {
       return `Polled iCal (${outCount}/${candidates.length} events updated)`;
     } catch (err) {
       if (isAbortError(err)) throw err;
-      const nextFailures = source.consecutive_failures + 1;
-      const nextStatus = nextFailures >= 5 ? 'paused' : source.status;
+      const globalDefaultMins = await this.getGlobalDefaultPollIntervalMins();
+      const backoff = evaluateSourceFailureBackoff({
+        pollIntervalMins: source.poll_interval_mins,
+        globalDefaultMins,
+        prevConsecutiveFailures: source.consecutive_failures,
+        prevFirstFailingAt: source.first_failing_at ?? null,
+      });
+      const nextStatus = backoff.shouldAutoPause ? 'paused' : source.status;
       await this.pool.query(
         `UPDATE sources
-         SET consecutive_failures = $2::int, status = $3::text, last_polled_at = NOW()
+         SET consecutive_failures = $2::int,
+             first_failing_at = COALESCE(first_failing_at, $4::timestamptz),
+             status = $3::text,
+             last_polled_at = NOW()
          WHERE id = $1::int`,
-        [source.id, nextFailures, nextStatus]
+        [source.id, backoff.consecutiveFailures, nextStatus, backoff.firstFailingAt]
       );
       await logPipelineEvent(this.pool, {
         stage: 'ical',
@@ -1225,6 +1271,12 @@ export class PipelineEngine {
         source_id: source.id,
         duration_ms: Date.now() - startMs,
         message: `iCal poll failed: ${(err as Error).message}`,
+        details: {
+          consecutive_failures: backoff.consecutiveFailures,
+          retry_delay_mins: backoff.retryDelayMins,
+          first_failing_at: backoff.firstFailingAt,
+          status: nextStatus,
+        },
       });
       return `iCal poll failed: ${(err as Error).message}`;
     }
@@ -1560,7 +1612,25 @@ export class PipelineEngine {
     };
   }
 
-  public enqueueSyncMiniflux(): {
+  public async syncMinifluxFeedListNow(signal?: AbortSignal): Promise<{
+    totalFeeds: number;
+    importedFeeds: number;
+    cleanedRejected: number;
+  }> {
+    const inlineCtx: JobExecutionContext = {
+      jobId: 'inline-miniflux-feed-sync',
+      signal: signal ?? new AbortController().signal,
+      update: () => {},
+      throwIfAborted: () => {
+        if (signal?.aborted) {
+          throw signal.reason ?? new Error('Aborted');
+        }
+      },
+    };
+    return this.syncMinifluxFeedListInternal(inlineCtx);
+  }
+
+  public enqueueSyncMiniflux(options?: { skipFeedListSync?: boolean }): {
     jobId: string;
     promise: Promise<MinifluxSyncSummary>;
   } {
@@ -1573,10 +1643,12 @@ export class PipelineEngine {
       },
       { totalFeeds: 0, importedFeeds: 0, cleanedRejected: 0, ingestedEntries: 0 },
       async (ctx) => {
-        const res = await this.syncMinifluxFeedsAndUnreadInternal(ctx);
+        const res = await this.syncMinifluxFeedsAndUnreadInternal(ctx, options);
         return {
           result: res,
-          summary: `Imported ${res.importedFeeds} new RSS feed(s) (${res.totalFeeds} subscribed), ingested ${res.ingestedEntries} unread item(s)`,
+          summary: options?.skipFeedListSync
+            ? `Ingested ${res.ingestedEntries} unread RSS item(s)`
+            : `Imported ${res.importedFeeds} new RSS feed(s) (${res.totalFeeds} subscribed), ingested ${res.ingestedEntries} unread item(s)`,
         };
       }
     );
@@ -2507,24 +2579,32 @@ export class PipelineEngine {
           }
         }
 
+        const globalDefaultMins = await this.getGlobalDefaultPollIntervalMins();
         const res = await this.pool.query<SourceRow>(
           `SELECT
              id, name, url, source_type, miniflux_feed_id, status, is_verified_hub,
              auto_tags, timezone_hint, region_hint,
              CASE WHEN default_coords IS NOT NULL THEN ST_Y(default_coords::geometry) ELSE NULL END AS default_lat,
              CASE WHEN default_coords IS NOT NULL THEN ST_X(default_coords::geometry) ELSE NULL END AS default_lng,
-             last_markdown_hash, consecutive_failures, empty_polls, poll_interval_mins
+             last_markdown_hash, consecutive_failures, first_failing_at, empty_polls, poll_interval_mins
            FROM sources
            WHERE status = 'active'
              AND source_type IN ('scrape', 'ical')
              AND (
                $1::boolean
                OR last_polled_at IS NULL
-               OR last_polled_at <= NOW() - make_interval(mins => poll_interval_mins)
+               OR last_polled_at <= NOW() - make_interval(
+                 mins => CASE
+                   WHEN consecutive_failures > 0 THEN
+                     LEAST(360, COALESCE(poll_interval_mins, $3::int) * (power(2, LEAST(consecutive_failures, 6)))::int)
+                   ELSE
+                     COALESCE(poll_interval_mins, $3::int)
+                 END
+               )
              )
            ORDER BY last_polled_at ASC NULLS FIRST
            LIMIT $2::int`,
-          [forceAll, batchLimit]
+          [forceAll, batchLimit, globalDefaultMins]
         );
 
         ctx.update({
@@ -2582,7 +2662,7 @@ export class PipelineEngine {
          auto_tags, timezone_hint, region_hint,
          CASE WHEN default_coords IS NOT NULL THEN ST_Y(default_coords::geometry) ELSE NULL END AS default_lat,
          CASE WHEN default_coords IS NOT NULL THEN ST_X(default_coords::geometry) ELSE NULL END AS default_lng,
-         last_markdown_hash, consecutive_failures, empty_polls, poll_interval_mins
+         last_markdown_hash, consecutive_failures, first_failing_at, empty_polls, poll_interval_mins
        FROM sources
        WHERE id = $1::int`,
       [sourceId]
@@ -2593,7 +2673,10 @@ export class PipelineEngine {
     return src;
   }
 
-  public enqueuePollSingleSource(source: SourceRow): {
+  public enqueuePollSingleSource(
+    source: SourceRow,
+    options?: { skipMinifluxRefresh?: boolean }
+  ): {
     jobId: string;
     promise: Promise<string>;
   } {
@@ -2616,7 +2699,16 @@ export class PipelineEngine {
           return { result: summary, summary };
         }
 
-        // RSS source: fetch unread Miniflux entries matching this source's miniflux_feed_id or URL
+        // RSS source: refresh feed in Miniflux (unless newly added) and reconcile unread entries
+        if (!options?.skipMinifluxRefresh && source.miniflux_feed_id !== null) {
+          ctx.update({
+            current_step: `Refreshing RSS feed in Miniflux (PUT /v1/feeds/${source.miniflux_feed_id}/refresh)…`,
+            target_url: source.url,
+            uses_gpu: false,
+          });
+          await this.miniflux.refreshFeed(Number(source.miniflux_feed_id), ctx.signal);
+        }
+
         ctx.update({
           current_step: `Fetching unread RSS entries from Miniflux for ${source.name}`,
           target_url: source.url,

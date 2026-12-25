@@ -2,6 +2,13 @@ import type { paths } from './openapi-types.js';
 
 export type HealthData =
   paths['/api/health']['get']['responses'][200]['content']['application/json'];
+export type OllamaPauseState = HealthData['ollama_pause'];
+export type SystemSettings =
+  paths['/api/settings']['get']['responses'][200]['content']['application/json'];
+export type ImportOpmlResponse =
+  paths['/api/sources/import-opml']['post']['responses'][202]['content']['application/json'];
+export type DismissBatchResponse =
+  paths['/api/feeds/{slug}/dismiss-batch']['post']['responses'][200]['content']['application/json'];
 export type HealthStageLogsResponse =
   paths['/api/health/logs']['get']['responses'][200]['content']['application/json'];
 export type PipelineStageLogItem = HealthStageLogsResponse['logs'][number];
@@ -19,6 +26,8 @@ export type UpsertFeedBody =
   NonNullable<paths['/api/feeds']['post']['requestBody']>['content']['application/json'];
 export type FeedItemsResponse =
   paths['/api/feeds/{slug}/items']['get']['responses'][200]['content']['application/json'];
+export type FeedStreamFilter = FeedItemsResponse['filter'];
+export type FeedFilterCounts = FeedItemsResponse['counts'];
 export type FeedItemCard = FeedItemsResponse['items'][number];
 export type FilterFunnelResponse =
   paths['/api/feeds/{slug}/funnel']['get']['responses'][200]['content']['application/json'];
@@ -72,6 +81,17 @@ async function requestJson<T>(
 export function createPaintelClient(fetchFn: typeof fetch = fetch) {
   return {
     getHealth: () => requestJson<HealthData>(fetchFn, '/api/health'),
+    setOllamaPause: (body: { paused: boolean; duration_mins?: number | null }) =>
+      requestJson<OllamaPauseState>(fetchFn, '/api/ollama/pause', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+    getSettings: () => requestJson<SystemSettings>(fetchFn, '/api/settings'),
+    patchSettings: (body: Partial<SystemSettings>) =>
+      requestJson<SystemSettings>(fetchFn, '/api/settings', {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      }),
     listFeeds: () => requestJson<Feed[]>(fetchFn, '/api/feeds'),
     createFeed: (body: UpsertFeedBody) =>
       requestJson<Feed>(fetchFn, '/api/feeds', {
@@ -91,9 +111,16 @@ export function createPaintelClient(fetchFn: typeof fetch = fetch) {
       ),
     getFeedItems: (
       slug: string,
-      params: { limit?: number; offset?: number; as_of_ts?: string; refresh_seed?: number } = {}
+      params: {
+        filter?: FeedStreamFilter;
+        limit?: number;
+        offset?: number;
+        as_of_ts?: string;
+        refresh_seed?: number;
+      } = {}
     ) => {
       const qs = new URLSearchParams();
+      if (params.filter) qs.set('filter', params.filter);
       if (params.limit !== undefined) qs.set('limit', String(params.limit));
       if (params.offset !== undefined) qs.set('offset', String(params.offset));
       if (params.as_of_ts) qs.set('as_of_ts', params.as_of_ts);
@@ -104,6 +131,15 @@ export function createPaintelClient(fetchFn: typeof fetch = fetch) {
         `/api/feeds/${encodeURIComponent(slug)}/items${suffix}`
       );
     },
+    dismissFeedItemsBatch: (slug: string, itemIds: readonly number[]) =>
+      requestJson<DismissBatchResponse>(
+        fetchFn,
+        `/api/feeds/${encodeURIComponent(slug)}/dismiss-batch`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ item_ids: [...itemIds] }),
+        }
+      ),
     getFeedFunnel: (slug: string) =>
       requestJson<FilterFunnelResponse>(
         fetchFn,
@@ -177,6 +213,24 @@ export function createPaintelClient(fetchFn: typeof fetch = fetch) {
         method: 'POST',
         body: JSON.stringify(body),
       }),
+    importOpml: async (opmlXml: string) => {
+      const res = await fetchFn('/api/sources/import-opml', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/xml' },
+        body: opmlXml,
+      });
+      if (!res.ok) {
+        let msg = `HTTP ${res.status}`;
+        try {
+          const errBody = (await res.json()) as { message?: string };
+          if (errBody?.message) msg = errBody.message;
+        } catch {
+          // ignore
+        }
+        throw new Error(msg);
+      }
+      return (await res.json()) as ImportOpmlResponse;
+    },
     patchSource: (id: number, body: PatchSourceBody) =>
       requestJson<SourceItem>(fetchFn, `/api/sources/${id}`, {
         method: 'PATCH',
