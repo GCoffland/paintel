@@ -11,6 +11,7 @@ import type {
 import type { GeocoderService } from '../services/geocoder/index.js';
 import type { OllamaPauseController } from '../services/ollama-pause.js';
 import type { OllamaService } from '../services/ollama.js';
+import type { ImapMailboxAdapter } from './ingestors/imap-ingestor.js';
 import type { JobManager } from './job-manager.js';
 
 export type { SourceRow };
@@ -41,5 +42,6 @@ export interface WorkerDeps {
   readonly searxng: SearxngClient;
   readonly ntfy: NtfyClient;
   readonly geocoder: GeocoderService;
+  readonly imapAdapter: ImapMailboxAdapter;
   readonly jobs: JobManager;
 }

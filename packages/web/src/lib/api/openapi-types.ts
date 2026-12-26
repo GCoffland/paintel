@@ -162,7 +162,7 @@ export interface paths {
         get: {
             parameters: {
                 query?: {
-                    stage?: "scout" | "scrape" | "miniflux" | "ical" | "one_hop" | "extract" | "geocode" | "image_hash" | "embed" | "rules" | "alerts" | "sync" | "gc";
+                    stage?: "scout" | "scrape" | "miniflux" | "ical" | "imap" | "one_hop" | "extract" | "geocode" | "image_hash" | "embed" | "rules" | "alerts" | "sync" | "gc";
                     limit?: number;
                 };
                 header?: never;
@@ -178,7 +178,7 @@ export interface paths {
                     };
                     content: {
                         "application/json": {
-                            stage: ("scout" | "scrape" | "miniflux" | "ical" | "one_hop" | "extract" | "geocode" | "image_hash" | "embed" | "rules" | "alerts" | "sync" | "gc") | null;
+                            stage: ("scout" | "scrape" | "miniflux" | "ical" | "imap" | "one_hop" | "extract" | "geocode" | "image_hash" | "embed" | "rules" | "alerts" | "sync" | "gc") | null;
                             logs: {
                                 id: number;
                                 created_at: string;
@@ -1567,7 +1567,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List all scrape, RSS, and iCal sources (including tombstones) */
+        /** List all scrape, RSS, iCal, and IMAP sources (including tombstones) */
         get: {
             parameters: {
                 query?: never;
@@ -1587,7 +1587,7 @@ export interface paths {
                             id: number;
                             name: string;
                             url: string;
-                            source_type: "scrape" | "rss" | "ical";
+                            source_type: "scrape" | "rss" | "ical" | "imap";
                             miniflux_feed_id: number | null;
                             status: "active" | "paused" | "rejected";
                             is_verified_hub: boolean;
@@ -1611,7 +1611,7 @@ export interface paths {
             };
         };
         put?: never;
-        /** Register a new scrape, RSS, or iCal source (supports headless Miniflux auto-discovery) */
+        /** Register a new scrape, RSS, iCal, or IMAP email label source (supports headless Miniflux auto-discovery) */
         post: {
             parameters: {
                 query?: never;
@@ -1624,7 +1624,7 @@ export interface paths {
                     "application/json": {
                         name: string;
                         url: string;
-                        source_type?: "auto" | ("scrape" | "rss" | "ical");
+                        source_type?: "auto" | ("scrape" | "rss" | "ical" | "imap");
                         auto_tags?: string[];
                         timezone_hint?: string;
                         region_hint?: string | null;
@@ -1647,7 +1647,7 @@ export interface paths {
                             id: number;
                             name: string;
                             url: string;
-                            source_type: "scrape" | "rss" | "ical";
+                            source_type: "scrape" | "rss" | "ical" | "imap";
                             miniflux_feed_id: number | null;
                             status: "active" | "paused" | "rejected";
                             is_verified_hub: boolean;
@@ -1774,7 +1774,7 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** Update or pause/reject a source (2-way syncs disabled/delete state with headless Miniflux) */
+        /** Update or pause/reject a source (re-geocodes default_coords on region_hint changes and 2-way syncs headless Miniflux) */
         patch: {
             parameters: {
                 query?: never;
@@ -1788,11 +1788,14 @@ export interface paths {
                 content: {
                     "application/json": {
                         name?: string;
+                        url?: string;
                         status?: "active" | "paused" | "rejected";
                         reject_reason?: string | null;
                         auto_tags?: string[];
                         timezone_hint?: string;
                         region_hint?: string | null;
+                        default_lat?: number | null;
+                        default_lng?: number | null;
                         poll_interval_mins?: number | null;
                         is_verified_hub?: boolean;
                         extraction_mode?: "llm_extract" | "fast_rss";
@@ -1811,7 +1814,7 @@ export interface paths {
                             id: number;
                             name: string;
                             url: string;
-                            source_type: "scrape" | "rss" | "ical";
+                            source_type: "scrape" | "rss" | "ical" | "imap";
                             miniflux_feed_id: number | null;
                             status: "active" | "paused" | "rejected";
                             is_verified_hub: boolean;
@@ -1829,6 +1832,18 @@ export interface paths {
                             default_entity_type: "article" | "media" | "discussion" | "listing";
                             last_polled_at: string | null;
                             created_at: string;
+                        };
+                    };
+                };
+                /** @description Default Response */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: string;
+                            message: string;
                         };
                     };
                 };

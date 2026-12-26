@@ -1,5 +1,10 @@
 import { Type } from '@sinclair/typebox';
-import { canonicalizeUrl, normalizeIanaTimezone } from '@paintel/shared';
+import {
+  canonicalizeImapSourceUrl,
+  canonicalizeUrl,
+  normalizeIanaTimezone,
+  type SourceType,
+} from '@paintel/shared';
 import {
   CreateSourceBodySchema,
   ErrorResponseSchema,
@@ -8,7 +13,7 @@ import {
   PatchSourceBodySchema,
   SourceSchema,
 } from '../schemas/openapi.js';
-import { normalizeCoordinates } from '../services/geocoder/index.js';
+import { normalizeAddressKey, normalizeCoordinates } from '../services/geocoder/index.js';
 import { safeStr, safeStrArray, type RouteContext } from './utils.js';
 
 export function registerSourcesRoutes(ctx: RouteContext): void {
@@ -19,7 +24,7 @@ export function registerSourcesRoutes(ctx: RouteContext): void {
     {
       schema: {
         tags: ['sources'],
-        summary: 'List all scrape, RSS, and iCal sources (including tombstones)',
+        summary: 'List all scrape, RSS, iCal, and IMAP sources (including tombstones)',
         response: { 200: Type.Array(SourceSchema) },
       },
     },
@@ -34,7 +39,7 @@ export function registerSourcesRoutes(ctx: RouteContext): void {
       schema: {
         tags: ['sources'],
         summary:
-          'Register a new scrape, RSS, or iCal source (supports headless Miniflux auto-discovery)',
+          'Register a new scrape, RSS, iCal, or IMAP email label source (supports headless Miniflux auto-discovery)',
         body: CreateSourceBodySchema,
         response: { 201: SourceSchema, 400: ErrorResponseSchema },
       },
@@ -42,65 +47,95 @@ export function registerSourcesRoutes(ctx: RouteContext): void {
     async (req, reply) => {
       const b = req.body;
       const rawTrimmed = safeStr(b.url);
-      const isWebcal = /^webcals?:\/\//i.test(rawTrimmed);
-      const httpNormalizedUrl = isWebcal
-        ? rawTrimmed.replace(/^webcals?:\/\//i, 'https://')
-        : rawTrimmed;
-
-      const canonUrl = canonicalizeUrl(httpNormalizedUrl);
-      if (!canonUrl) {
-        return reply.code(400).send({ error: 'BadRequest', message: 'Invalid http/https URL' });
-      }
-
       const requestedMode = b.source_type ?? 'auto';
-      const looksLikeIcs = isWebcal || /\.ics$/i.test(new URL(canonUrl).pathname);
+      const isImapRequested = requestedMode === 'imap' || /^imaps?:\/\//i.test(rawTrimmed);
 
-      let resolvedType: 'scrape' | 'rss' | 'ical' = 'scrape';
-      let finalUrl = canonUrl;
+      let resolvedType: SourceType = 'scrape';
+      let finalUrl = '';
       let mfId: number | null = null;
 
-      if (requestedMode === 'ical' || (requestedMode === 'auto' && looksLikeIcs)) {
-        resolvedType = 'ical';
-      } else if (requestedMode === 'scrape') {
-        resolvedType = 'scrape';
-      } else if (requestedMode === 'rss') {
-        resolvedType = 'rss';
-        let feedUrlToSubscribe = canonUrl;
-        if (config.minifluxApiKey && !/\.xml$|\.rss$|\.atom$|\/feed\/?$/i.test(canonUrl)) {
-          const discovered = await pipeline.miniflux
-            .discoverSubscriptions(canonUrl)
-            .catch(() => []);
-          if (discovered.length > 0) {
-            feedUrlToSubscribe = canonicalizeUrl(discovered[0].url, canonUrl) ?? canonUrl;
-          }
+      if (isImapRequested) {
+        const canonImap = canonicalizeImapSourceUrl(rawTrimmed);
+        if (!canonImap) {
+          return reply.code(400).send({
+            error: 'BadRequest',
+            message: 'Invalid IMAP mailbox label or imap://<mailbox-path>',
+          });
         }
-        finalUrl = feedUrlToSubscribe;
-        mfId = await pipeline.miniflux.createFeed(finalUrl).catch(() => null);
+        resolvedType = 'imap';
+        finalUrl = canonImap;
       } else {
-        if (config.minifluxApiKey) {
-          const discovered = await pipeline.miniflux
-            .discoverSubscriptions(canonUrl)
-            .catch(() => []);
-          if (discovered.length > 0) {
-            const candidateFeedUrl = canonicalizeUrl(discovered[0].url, canonUrl) ?? canonUrl;
-            const createdMfId = await pipeline.miniflux
-              .createFeed(candidateFeedUrl)
-              .catch(() => null);
-            if (createdMfId !== null) {
-              resolvedType = 'rss';
-              finalUrl = candidateFeedUrl;
-              mfId = createdMfId;
+        const isWebcal = /^webcals?:\/\//i.test(rawTrimmed);
+        const httpNormalizedUrl = isWebcal
+          ? rawTrimmed.replace(/^webcals?:\/\//i, 'https://')
+          : rawTrimmed;
+
+        const canonUrl = canonicalizeUrl(httpNormalizedUrl);
+        if (!canonUrl) {
+          return reply.code(400).send({ error: 'BadRequest', message: 'Invalid http/https URL' });
+        }
+
+        const looksLikeIcs = isWebcal || /\.ics$/i.test(new URL(canonUrl).pathname);
+        finalUrl = canonUrl;
+
+        if (requestedMode === 'ical' || (requestedMode === 'auto' && looksLikeIcs)) {
+          resolvedType = 'ical';
+        } else if (requestedMode === 'scrape') {
+          resolvedType = 'scrape';
+        } else if (requestedMode === 'rss') {
+          resolvedType = 'rss';
+          let feedUrlToSubscribe = canonUrl;
+          if (config.minifluxApiKey && !/\.xml$|\.rss$|\.atom$|\/feed\/?$/i.test(canonUrl)) {
+            const discovered = await pipeline.miniflux
+              .discoverSubscriptions(canonUrl)
+              .catch(() => []);
+            if (discovered.length > 0) {
+              feedUrlToSubscribe = canonicalizeUrl(discovered[0].url, canonUrl) ?? canonUrl;
             }
           }
-        } else if (/rss|atom|feed|\.xml$/i.test(canonUrl)) {
-          resolvedType = 'rss';
+          finalUrl = feedUrlToSubscribe;
+          mfId = await pipeline.miniflux.createFeed(finalUrl).catch(() => null);
+        } else {
+          if (config.minifluxApiKey) {
+            const discovered = await pipeline.miniflux
+              .discoverSubscriptions(canonUrl)
+              .catch(() => []);
+            if (discovered.length > 0) {
+              const candidateFeedUrl = canonicalizeUrl(discovered[0].url, canonUrl) ?? canonUrl;
+              const createdMfId = await pipeline.miniflux
+                .createFeed(candidateFeedUrl)
+                .catch(() => null);
+              if (createdMfId !== null) {
+                resolvedType = 'rss';
+                finalUrl = candidateFeedUrl;
+                mfId = createdMfId;
+              }
+            }
+          } else if (/rss|atom|feed|\.xml$/i.test(canonUrl)) {
+            resolvedType = 'rss';
+          }
         }
       }
 
       const tz = normalizeIanaTimezone(b.timezone_hint, 'America/Los_Angeles');
-      const validDefaultCoords = normalizeCoordinates(b.default_lat, b.default_lng);
-      const coordsWkt = validDefaultCoords
-        ? `POINT(${validDefaultCoords.lng} ${validDefaultCoords.lat})`
+      const regionHint = safeStr(b.region_hint) || null;
+      let resolvedDefaultCoords = normalizeCoordinates(b.default_lat, b.default_lng);
+      if (regionHint && resolvedDefaultCoords === null) {
+        try {
+          const geo = await pipeline.geocoder.geocode({
+            locationAddress: regionHint,
+            locationName: regionHint,
+          });
+          resolvedDefaultCoords = normalizeCoordinates(geo.lat, geo.lng);
+        } catch (err) {
+          req.log.warn(
+            { err, regionHint },
+            'Geocoding source region_hint failed; saving source without default_coords'
+          );
+        }
+      }
+      const coordsWkt = resolvedDefaultCoords
+        ? `POINT(${resolvedDefaultCoords.lng} ${resolvedDefaultCoords.lat})`
         : null;
 
       const savedRow = await repos.sources.upsertSource({
@@ -110,7 +145,7 @@ export function registerSourcesRoutes(ctx: RouteContext): void {
         minifluxFeedId: mfId,
         autoTags: safeStrArray(b.auto_tags),
         timezoneHint: tz,
-        regionHint: safeStr(b.region_hint) || null,
+        regionHint,
         defaultCoordsWkt: coordsWkt,
         pollIntervalMins: b.poll_interval_mins ?? null,
         extractionMode: b.extraction_mode ?? 'llm_extract',
@@ -207,10 +242,14 @@ export function registerSourcesRoutes(ctx: RouteContext): void {
       schema: {
         tags: ['sources'],
         summary:
-          'Update or pause/reject a source (2-way syncs disabled/delete state with headless Miniflux)',
+          'Update or pause/reject a source (re-geocodes default_coords on region_hint changes and 2-way syncs headless Miniflux)',
         params: Type.Object({ id: Type.Integer({ minimum: 1 }) }),
         body: PatchSourceBodySchema,
-        response: { 200: SourceSchema, 404: ErrorResponseSchema },
+        response: {
+          200: SourceSchema,
+          400: ErrorResponseSchema,
+          404: ErrorResponseSchema,
+        },
       },
     },
     async (req, reply) => {
@@ -220,6 +259,32 @@ export function registerSourcesRoutes(ctx: RouteContext): void {
       const cur = await repos.sources.getSourceBasicById(sourceId);
       if (!cur) {
         return reply.code(404).send({ error: 'NotFound', message: 'Source not found' });
+      }
+
+      let nextUrl: string | null = null;
+      if (b.url !== undefined) {
+        const trimmedUrl = safeStr(b.url);
+        if (cur.source_type === 'imap') {
+          nextUrl = canonicalizeImapSourceUrl(trimmedUrl);
+          if (!nextUrl) {
+            return reply.code(400).send({
+              error: 'BadRequest',
+              message: 'Invalid IMAP mailbox label or imap://<mailbox-path>',
+            });
+          }
+        } else {
+          const isWebcal = /^webcals?:\/\//i.test(trimmedUrl);
+          const httpNormalized = isWebcal
+            ? trimmedUrl.replace(/^webcals?:\/\//i, 'https://')
+            : trimmedUrl;
+          nextUrl = canonicalizeUrl(httpNormalized);
+          if (!nextUrl) {
+            return reply.code(400).send({
+              error: 'BadRequest',
+              message: 'Invalid http/https URL',
+            });
+          }
+        }
       }
 
       let clearMinifluxId = false;
@@ -238,22 +303,83 @@ export function registerSourcesRoutes(ctx: RouteContext): void {
         ? normalizeIanaTimezone(b.timezone_hint, 'America/Los_Angeles')
         : null;
 
+      const hasRegionHint = b.region_hint !== undefined;
+      const nextRegionHint = hasRegionHint ? safeStr(b.region_hint) || null : null;
+      const hasExplicitCoords = b.default_lat !== undefined || b.default_lng !== undefined;
+
+      let hasDefaultCoords = false;
+      let defaultCoordsWkt: string | null = null;
+
+      if (hasRegionHint || hasExplicitCoords) {
+        const fullCur = await repos.sources.lookupSourceById(sourceId).catch(() => null);
+        const existingCoords = normalizeCoordinates(
+          fullCur?.default_lat ?? null,
+          fullCur?.default_lng ?? null
+        );
+        const explicitCoords = normalizeCoordinates(b.default_lat, b.default_lng);
+
+        if (hasRegionHint && nextRegionHint === null && !hasExplicitCoords) {
+          hasDefaultCoords = true;
+          defaultCoordsWkt = null;
+        } else if (hasRegionHint && nextRegionHint !== null) {
+          const regionChanged =
+            normalizeAddressKey(nextRegionHint) !==
+            normalizeAddressKey(fullCur?.region_hint ?? '');
+          const isEchoedExistingCoords = Boolean(
+            explicitCoords &&
+              existingCoords &&
+              Math.abs(explicitCoords.lat - existingCoords.lat) < 1e-6 &&
+              Math.abs(explicitCoords.lng - existingCoords.lng) < 1e-6
+          );
+          let resolved = regionChanged && isEchoedExistingCoords ? null : explicitCoords;
+
+          if (resolved !== null) {
+            hasDefaultCoords = true;
+            defaultCoordsWkt = `POINT(${resolved.lng} ${resolved.lat})`;
+          } else if (regionChanged || existingCoords === null) {
+            hasDefaultCoords = true;
+            try {
+              const geo = await pipeline.geocoder.geocode({
+                locationAddress: nextRegionHint,
+                locationName: nextRegionHint,
+              });
+              resolved = normalizeCoordinates(geo.lat, geo.lng);
+              defaultCoordsWkt = resolved ? `POINT(${resolved.lng} ${resolved.lat})` : null;
+            } catch (err) {
+              req.log.warn(
+                { err, nextRegionHint },
+                'Geocoding updated region_hint failed; keeping existing default_coords'
+              );
+              hasDefaultCoords = false;
+            }
+          }
+        } else if (hasExplicitCoords) {
+          hasDefaultCoords = true;
+          defaultCoordsWkt = explicitCoords
+            ? `POINT(${explicitCoords.lng} ${explicitCoords.lat})`
+            : null;
+        }
+      }
+
       const updated = await repos.sources.patchSource({
         sourceId,
         name: safeStr(b.name) || null,
+        url: nextUrl,
         status: b.status ?? null,
         hasRejectReason: b.reject_reason !== undefined,
         rejectReason: b.reject_reason ?? null,
         clearMinifluxId,
         autoTags: b.auto_tags !== undefined ? safeStrArray(b.auto_tags) : null,
         timezoneHint: tz,
-        hasRegionHint: b.region_hint !== undefined,
-        regionHint: safeStr(b.region_hint) || null,
+        hasRegionHint,
+        regionHint: nextRegionHint,
         hasPollInterval: b.poll_interval_mins !== undefined,
         pollIntervalMins: b.poll_interval_mins ?? null,
         isVerifiedHub: b.is_verified_hub ?? null,
         extractionMode: b.extraction_mode ?? null,
         defaultEntityType: b.default_entity_type ?? null,
+        hasDefaultCoords,
+        defaultCoordsWkt,
       });
 
       if (!updated) {

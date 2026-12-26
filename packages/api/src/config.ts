@@ -24,6 +24,11 @@ export interface ApiConfig {
   ntfyUrl: string;
   ntfyTopic: string;
   ntfyToken: string;
+  imapHost: string;
+  imapPort: number;
+  imapSecure: boolean;
+  imapUser: string;
+  imapPassword: string;
   aptRepoUrl: string;
   enableWorkers: boolean;
 }
@@ -70,6 +75,14 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     ntfyUrl: (env.NTFY_URL || '').replace(/\/+$/, ''),
     ntfyTopic: env.NTFY_TOPIC || 'paintel',
     ntfyToken: env.NTFY_TOKEN || '',
+    imapHost: (env.IMAP_HOST || 'imap.gmail.com').trim(),
+    imapPort: Number(env.IMAP_PORT || 993),
+    imapSecure:
+      env.IMAP_SECURE === undefined || env.IMAP_SECURE === ''
+        ? true
+        : env.IMAP_SECURE !== 'false' && env.IMAP_SECURE !== '0',
+    imapUser: (env.IMAP_USER || '').trim(),
+    imapPassword: (env.IMAP_PASSWORD || '').trim(),
     aptRepoUrl: (env.APT_REPO_URL || '').trim(),
     enableWorkers: env.ENABLE_WORKERS !== 'false',
   };

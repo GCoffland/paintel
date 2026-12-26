@@ -2,6 +2,7 @@ import {
   normalizeIanaTimezone,
   type SourceDefaultEntityType,
   type SourceExtractionMode,
+  type SourceType,
 } from '@paintel/shared';
 import type { DbPoolLike } from '../pool.js';
 
@@ -9,7 +10,7 @@ export interface SourceRow {
   id: number;
   name: string;
   url: string;
-  source_type: 'scrape' | 'rss' | 'ical';
+  source_type: SourceType;
   miniflux_feed_id: number | null;
   status: 'active' | 'paused' | 'rejected';
   is_verified_hub: boolean;
@@ -35,7 +36,7 @@ export function mapSourceApiRow(r: Record<string, any>) {
     id: Number(r.id),
     name: String(r.name),
     url: String(r.url),
-    source_type: r.source_type as 'scrape' | 'rss' | 'ical',
+    source_type: r.source_type as SourceType,
     miniflux_feed_id:
       r.miniflux_feed_id !== null && r.miniflux_feed_id !== undefined
         ? Number(r.miniflux_feed_id)
@@ -120,7 +121,7 @@ export class SourcesRepository {
   async upsertSource(params: {
     name: string;
     url: string;
-    sourceType: 'scrape' | 'rss' | 'ical';
+    sourceType: SourceType;
     minifluxFeedId: number | null;
     autoTags: string[];
     timezoneHint: string;
@@ -251,6 +252,9 @@ export class SourcesRepository {
     isVerifiedHub: boolean | null;
     extractionMode?: SourceExtractionMode | null;
     defaultEntityType?: SourceDefaultEntityType | null;
+    hasDefaultCoords?: boolean;
+    defaultCoordsWkt?: string | null;
+    url?: string | null;
   }) {
     const res = await this.pool.query(
       `UPDATE sources SET
@@ -265,6 +269,13 @@ export class SourcesRepository {
          is_verified_hub = COALESCE($13::boolean, is_verified_hub),
          extraction_mode = COALESCE($14::text, extraction_mode),
          default_entity_type = COALESCE($15::text, default_entity_type),
+         default_coords = CASE
+           WHEN $16::boolean THEN (
+             CASE WHEN $17::text IS NOT NULL THEN ST_GeogFromText($17::text)::geography ELSE NULL::geography END
+           )
+           ELSE default_coords
+         END,
+         url = COALESCE($18::text, url),
          consecutive_failures = CASE WHEN $3::text = 'active' THEN 0 ELSE consecutive_failures END,
          first_failing_at = CASE WHEN $3::text = 'active' THEN NULL ELSE first_failing_at END
        WHERE id = $1::int
@@ -287,6 +298,9 @@ export class SourcesRepository {
         params.isVerifiedHub,
         params.extractionMode ?? null,
         params.defaultEntityType ?? null,
+        Boolean(params.hasDefaultCoords),
+        params.defaultCoordsWkt ?? null,
+        params.url ?? null,
       ]
     );
     return res.rows[0] ? mapSourceApiRow(res.rows[0]) : null;
@@ -307,7 +321,10 @@ export class SourcesRepository {
          poll_interval_mins, extraction_mode, default_entity_type
        FROM sources
        WHERE status = 'active'
-         AND source_type IN ('scrape', 'ical')
+         AND (
+           source_type IN ('scrape', 'ical', 'imap')
+           OR (source_type = 'rss' AND poll_interval_mins IS NOT NULL)
+         )
          AND (
            $1::boolean
            OR last_polled_at IS NULL

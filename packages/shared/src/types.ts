@@ -25,6 +25,7 @@ export const SourceTypeSchema = Type.Union([
   Type.Literal('scrape'),
   Type.Literal('rss'),
   Type.Literal('ical'),
+  Type.Literal('imap'),
 ]);
 export type SourceType = Static<typeof SourceTypeSchema>;
 
@@ -96,6 +97,7 @@ export const PipelineStageSchema = Type.Union([
   Type.Literal('scrape'),
   Type.Literal('miniflux'),
   Type.Literal('ical'),
+  Type.Literal('imap'),
   Type.Literal('one_hop'),
   Type.Literal('extract'),
   Type.Literal('geocode'),

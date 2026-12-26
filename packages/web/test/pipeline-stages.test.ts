@@ -9,12 +9,13 @@ import {
 } from '../src/lib/pipeline-stages.js';
 
 describe('Human-Readable Pipeline Stages, GPU Badges & Live Job Helpers', () => {
-  it('provides plain-English titles, GPU vs CPU/Net badges, and tooltip descriptions for all 13 pipeline stages', () => {
+  it('provides plain-English titles, GPU vs CPU/Net badges, and tooltip descriptions for all 14 pipeline stages (including imap)', () => {
     const expectedStages = [
       'scout',
       'scrape',
       'miniflux',
       'ical',
+      'imap',
       'one_hop',
       'extract',
       'geocode',

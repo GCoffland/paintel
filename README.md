@@ -131,7 +131,7 @@ apt-get install -y paintel-web
 #### A. Install `paintel-api` (`:4000`)
 
 ```bash
-apt install ./dist-deb/paintel-api_0.1.8-1_amd64.deb
+apt install ./dist-deb/paintel-api_0.1.9-1_amd64.deb
 $EDITOR /etc/paintel/paintel-api.env
 systemctl start paintel-api
 systemctl status paintel-api
@@ -152,7 +152,7 @@ In Miniflux (`Settings -> Integrations -> Webhook`):
 #### B. Install `paintel-web` (`:3000`)
 
 ```bash
-apt install ./dist-deb/paintel-web_0.1.10-1_amd64.deb
+apt install ./dist-deb/paintel-web_0.1.11-1_amd64.deb
 $EDITOR /etc/paintel/paintel-web.env
 systemctl start paintel-web
 systemctl status paintel-web
@@ -183,6 +183,7 @@ Set `ORIGIN` to your public URL, `PAINTEL_API_URL` to your `paintel-api` base UR
 | `GEOCODER_URL` | Provider default | Optional custom geocoder endpoint (`https://photon.komoot.io/api` or `https://nominatim.openstreetmap.org`). |
 | `GEOCODER_API_KEY` | `""` | Optional Bearer token hook for authenticated/self-hosted geocoder gateways. |
 | `NTFY_URL` / `NTFY_TOPIC` | `""` / `paintel` | Optional `ntfy` server URL and topic (`NTFY_TOKEN` optional). |
+| `IMAP_HOST` / `IMAP_PORT` | `imap.gmail.com` / `993` | Optional direct IMAP host/port (`IMAP_SECURE=true`, `IMAP_USER`, `IMAP_PASSWORD`) for `imap://<label>` notification sources. |
 
 ### `/etc/paintel/paintel-web.env`
 

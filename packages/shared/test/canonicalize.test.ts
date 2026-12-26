@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import {
   canonicalizeUrl,
+  canonicalizeImapSourceUrl,
+  extractImapMailboxPath,
   hashUrl,
   isRedditHost,
   validateAndNormalizeRRule,
@@ -24,14 +26,30 @@ describe('URL Canonicalization & Reddit Dedup', () => {
     expect(canonicalizeUrl('https://EXAMPLE.com:443/shows/')).toBe('https://example.com/shows');
   });
 
-  it('preserves synthetic #item- and #uid- fragments while stripping external fragments', () => {
+  it('preserves synthetic #item-, #uid-, and Gmail #all/<hash> fragments while stripping external fragments', () => {
     expect(canonicalizeUrl('https://venue.com/cal#item-event-jazz-2026-07-04')).toBe(
       'https://venue.com/cal#item-event-jazz-2026-07-04'
     );
     expect(canonicalizeUrl('https://venue.com/cal.ics#uid-abc%40venue')).toBe(
       'https://venue.com/cal.ics#uid-abc%40venue'
     );
+    expect(canonicalizeUrl('https://mail.google.com/mail/u/0/#all/9f8e7d6c5b4a')).toBe(
+      'https://mail.google.com/mail/u/0/#all/9f8e7d6c5b4a'
+    );
     expect(canonicalizeUrl('https://venue.com/cal#top')).toBe('https://venue.com/cal');
+  });
+
+  it('canonicalizes IMAP mailbox label paths as imap://<mailbox-path> while preserving label case', () => {
+    expect(canonicalizeImapSourceUrl('paintel-nsfw')).toBe('imap://paintel-nsfw');
+    expect(canonicalizeImapSourceUrl('  imap://Notifications/FetLife/  ')).toBe(
+      'imap://Notifications/FetLife'
+    );
+    expect(canonicalizeImapSourceUrl('[Gmail]/All Mail')).toBe('imap://[Gmail]/All Mail');
+    expect(canonicalizeImapSourceUrl('')).toBeNull();
+    expect(canonicalizeImapSourceUrl('imap://   ')).toBeNull();
+    expect(canonicalizeImapSourceUrl('bad\nlabel')).toBeNull();
+    expect(extractImapMailboxPath('imap://Notifications/FetLife')).toBe('Notifications/FetLife');
+    expect(extractImapMailboxPath('paintel-nsfw')).toBe('paintel-nsfw');
   });
 
   it('rejects non-http/https schemes', () => {

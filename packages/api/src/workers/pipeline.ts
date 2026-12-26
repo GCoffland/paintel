@@ -19,6 +19,11 @@ import { OllamaService } from '../services/ollama.js';
 import { evaluateFeedAlerts } from './alerts.js';
 import { pollIcalSourceInternal } from './ingestors/ical-ingestor.js';
 import {
+  ImapFlowMailboxAdapter,
+  pollImapSourceInternal,
+  type ImapMailboxAdapter,
+} from './ingestors/imap-ingestor.js';
+import {
   ingestMinifluxEntriesInternal,
   pollSingleRssSourceInternal,
   syncMinifluxFeedListInternal,
@@ -61,12 +66,14 @@ export class PipelineEngine implements WorkerDeps {
   public readonly searxng: SearxngClient;
   public readonly ntfy: NtfyClient;
   public readonly geocoder: GeocoderService;
+  public readonly imapAdapter: ImapMailboxAdapter;
   public readonly jobs: JobManager;
 
   constructor(
     public readonly pool: DbPoolLike,
     public readonly config: ApiConfig,
-    geocoderProvider?: GeocoderProvider
+    geocoderProvider?: GeocoderProvider,
+    imapAdapter?: ImapMailboxAdapter
   ) {
     this.repos = createRepositories(pool);
     this.ollamaPause = new OllamaPauseController(pool);
@@ -76,6 +83,7 @@ export class PipelineEngine implements WorkerDeps {
     this.searxng = new SearxngClient(config);
     this.ntfy = new NtfyClient(config);
     this.geocoder = createGeocoderService(pool, config, geocoderProvider);
+    this.imapAdapter = imapAdapter ?? new ImapFlowMailboxAdapter(config);
     this.jobs = new JobManager({
       ioConcurrency: 2,
       gpuConcurrency: 1,
@@ -127,6 +135,9 @@ export class PipelineEngine implements WorkerDeps {
       }
       if (src.source_type === 'scrape') {
         return { summary: await pollScrapeSourceInternal(this, src, ctx) };
+      }
+      if (src.source_type === 'imap') {
+        return { summary: await pollImapSourceInternal(this, src, ctx) };
       }
       return { summary: await pollSingleRssSourceInternal(this, src, ctx) };
     });
@@ -528,6 +539,10 @@ export class PipelineEngine implements WorkerDeps {
         await pollIcalSourceInternal(this, src, ctx);
       } else if (src.source_type === 'scrape') {
         await pollScrapeSourceInternal(this, src, ctx);
+      } else if (src.source_type === 'imap') {
+        await pollImapSourceInternal(this, src, ctx);
+      } else if (src.source_type === 'rss') {
+        await pollSingleRssSourceInternal(this, src, ctx);
       }
     }
 
@@ -607,6 +622,10 @@ export class PipelineEngine implements WorkerDeps {
         }
         if (source.source_type === 'scrape') {
           const summary = await pollScrapeSourceInternal(this, source, ctx);
+          return { result: summary, summary };
+        }
+        if (source.source_type === 'imap') {
+          const summary = await pollImapSourceInternal(this, source, ctx);
           return { result: summary, summary };
         }
         const summary = await pollSingleRssSourceInternal(this, source, ctx, options);

@@ -11,8 +11,10 @@
   } from '$lib/api/client.js';
   import {
     POLL_INTERVAL_PRESETS,
+    buildPatchSourcePayload,
     formatMinutesCompact,
     formatPollIntervalShort,
+    normalizeSourceUrlInput,
     parseOptionalInt,
     safeTrim,
   } from '$lib/ui-helpers.js';
@@ -74,6 +76,18 @@
   let customRowOpen = $state<Record<number, boolean>>({});
   let customRowInputs = $state<Record<number, string | number | null>>({});
 
+  // Inline Edit Source drawer state
+  let editingSourceId = $state<number | null>(null);
+  let editName = $state('');
+  let editImapMailbox = $state('');
+  let editRegion = $state('');
+  let editAutoTags = $state<string[]>([]);
+  let editIntervalSelect = $state<string>('global');
+  let editIntervalCustom = $state<string | number | null>(null);
+  let editExtractionMode = $state<SourceItem['extraction_mode']>('llm_extract');
+  let editDefaultEntityType = $state<SourceItem['default_entity_type']>('article');
+  let savingEdit = $state(false);
+
   const visibleSources = $derived(
     statusFilter === 'all'
       ? sources
@@ -87,6 +101,75 @@
     }
     const isPreset = POLL_INTERVAL_PRESETS.some((p) => p.mins === src.poll_interval_mins);
     return isPreset ? String(src.poll_interval_mins) : 'custom';
+  }
+
+  function openEditDrawer(src: SourceItem) {
+    if (editingSourceId === src.id) {
+      editingSourceId = null;
+      return;
+    }
+    onError(null);
+    editingSourceId = src.id;
+    editName = src.name;
+    editImapMailbox = src.source_type === 'imap' ? src.url.replace(/^imaps?:\/\//i, '') : src.url;
+    editRegion = src.region_hint ?? '';
+    editAutoTags = [...(src.auto_tags ?? [])];
+    editExtractionMode = src.extraction_mode ?? 'llm_extract';
+    editDefaultEntityType = src.default_entity_type ?? 'article';
+
+    if (src.poll_interval_mins === null || src.poll_interval_mins === undefined) {
+      editIntervalSelect = 'global';
+      editIntervalCustom = defaultPollIntervalMins;
+    } else if (POLL_INTERVAL_PRESETS.some((p) => p.mins === src.poll_interval_mins)) {
+      editIntervalSelect = String(src.poll_interval_mins);
+      editIntervalCustom = src.poll_interval_mins;
+    } else {
+      editIntervalSelect = 'custom';
+      editIntervalCustom = src.poll_interval_mins;
+    }
+  }
+
+  function cancelEditDrawer() {
+    editingSourceId = null;
+    onError(null);
+  }
+
+  async function handleSaveEditSource(src: SourceItem, e: SubmitEvent) {
+    e.preventDefault();
+    onError(null);
+    let payload;
+    try {
+      payload = buildPatchSourcePayload({
+        sourceType: src.source_type,
+        name: editName,
+        imapMailbox: src.source_type === 'imap' ? editImapMailbox : undefined,
+        autoTags: editAutoTags,
+        regionHint: editRegion,
+        intervalSelect: editIntervalSelect,
+        intervalCustom: editIntervalCustom,
+        extractionMode: src.source_type === 'rss' ? editExtractionMode : undefined,
+        defaultEntityType: src.source_type === 'rss' ? editDefaultEntityType : undefined,
+      });
+    } catch (err) {
+      onError((err as Error).message);
+      return;
+    }
+
+    savingEdit = true;
+    try {
+      const updated = await client.patchSource(src.id, payload);
+      editingSourceId = null;
+      const geoSuffix =
+        updated.region_hint && updated.default_lat !== null && updated.default_lng !== null
+          ? ` (geocoded ${updated.region_hint} → ${updated.default_lat.toFixed(3)}, ${updated.default_lng.toFixed(3)})`
+          : '';
+      onToast(`Updated source "${updated.name}"${geoSuffix}.`, false);
+      await onSourcesChanged?.();
+    } catch (err) {
+      onError((err as Error).message);
+    } finally {
+      savingEdit = false;
+    }
   }
 
   async function handleSaveGlobalRate() {
@@ -131,11 +214,21 @@
       pollInterval = parseOptionalInt(srcIntervalSelect);
     }
 
+    const normalizedUrl = normalizeSourceUrlInput(srcUrl, srcType);
+    if (!normalizedUrl) {
+      onError(
+        srcType === 'imap'
+          ? 'Enter a Gmail label or IMAP mailbox path (e.g. paintel-nsfw).'
+          : 'Enter a valid source URL.'
+      );
+      return;
+    }
+
     addingSource = true;
     try {
       const created = await client.createSource({
         name: safeTrim(srcName),
-        url: safeTrim(srcUrl),
+        url: normalizedUrl,
         source_type: srcType,
         region_hint: safeTrim(srcRegion) || null,
         auto_tags: srcAutoTags,
@@ -161,6 +254,8 @@
           `Registered RSS feed "${created.name}" in headless Miniflux (#${created.miniflux_feed_id}) and queued initial posts sync.`,
           true
         );
+      } else if (created.source_type === 'imap') {
+        onToast(`Registered IMAP email label "${created.name}" (${created.url}).`, false);
       } else {
         onToast(`Registered ${created.source_type} source "${created.name}".`, false);
       }
@@ -348,7 +443,7 @@
     <div class="global-rate-label">
       <strong>⏱ Global Default Polling Rate</strong>
       <span class="sub">
-        Applies to all scrape &amp; iCal sources set to "Follow Global Default" (scheduler checks due sources every 60s).
+        Applies to scrape, iCal &amp; IMAP sources set to "Follow Global Default" (and per-source overrides on RSS).
       </span>
     </div>
     <div class="global-rate-controls">
@@ -382,18 +477,26 @@
 
   <form class="add-src-stack" onsubmit={handleAddSource}>
     <div class="add-src-form">
-      <input type="text" bind:value={srcName} required placeholder="Venue / Blog / Feed Name" />
+      <input
+        type="text"
+        bind:value={srcName}
+        required
+        placeholder={srcType === 'imap' ? 'Label Name (e.g. FetLife Alerts)' : 'Venue / Blog / Feed Name'}
+      />
       <input
         type="text"
         bind:value={srcUrl}
         required
-        placeholder="https://site.org (auto-detects RSS), .ics / webcal://, or feed.xml"
+        placeholder={srcType === 'imap'
+          ? 'Gmail label or IMAP mailbox path (e.g. paintel-nsfw)'
+          : 'https://site.org (auto-detects RSS), .ics / webcal://, or feed.xml'}
       />
       <select aria-label="Source ingestion mode" bind:value={srcType}>
         <option value="auto">Auto-Detect (Prefer RSS)</option>
         <option value="rss">RSS / Atom (Miniflux)</option>
         <option value="ical">Calendar (.ics / webcal)</option>
         <option value="scrape">Website Scrape (Firecrawl)</option>
+        <option value="imap">Email / IMAP Label</option>
       </select>
       <input type="text" bind:value={srcRegion} placeholder="Region hint (e.g. Seattle, WA)" />
       <select aria-label="New source polling interval" bind:value={srcIntervalSelect}>
@@ -414,7 +517,7 @@
         />
       {/if}
       <button type="submit" class="btn-primary" disabled={addingSource}>
-        {addingSource ? 'Detecting…' : '+ Add Source'}
+        {addingSource ? (srcType === 'imap' ? 'Saving…' : 'Detecting…') : '+ Add Source'}
       </button>
     </div>
 
@@ -445,8 +548,8 @@
         variant="primary"
         optional={true}
         placeholder="Search tags to auto-apply to posts from this source…"
-        helpText="Automatically attaches these tags to every post collected from this website or RSS/calendar feed."
-        helpExample="Example: Attach #live-music to a concert venue's calendar."
+        helpText="Automatically attaches these tags to every post collected from this website, RSS/calendar feed, or IMAP email label."
+        helpExample="Example: Attach #nsfw to an IMAP notification label or #live-music to a concert venue."
         onChange={(next) => (srcAutoTags = next)}
       />
     {/if}
@@ -456,7 +559,7 @@
     {#each ['all', 'active', 'paused', 'rejected'] as const as st}
       <button
         type="button"
-        class={statusFilter === st ? 'btn-primary' : ''}
+        class={[statusFilter === st && 'btn-primary']}
         onclick={() => onStatusFilterChange?.(st)}
       >
         {st}
@@ -466,115 +569,262 @@
 
   <div class="src-list">
     {#each visibleSources as s (s.id)}
-      <div class="src-row">
-        <div class="src-info">
-          <div class="src-title-line">
-            <span class="pill pill-type">{s.source_type}</span>
-            <span class="pill status-{s.status}">{s.status}</span>
-            {#if s.source_type === 'rss' && s.extraction_mode === 'fast_rss'}
-              <span class="pill">⚡ Fast-Track ({s.default_entity_type})</span>
+      <div class={['src-card', editingSourceId === s.id && 'src-card-editing']}>
+        <div class="src-row">
+          <div class="src-info">
+            <div class="src-title-line">
+              <span class="pill pill-type">{s.source_type}</span>
+              <span class="pill status-{s.status}">{s.status}</span>
+              {#if s.source_type === 'rss' && s.extraction_mode === 'fast_rss'}
+                <span class="pill">⚡ Fast-Track ({s.default_entity_type})</span>
+              {/if}
+              {#if s.is_verified_hub}<span class="pill">✓ Verified Hub</span>{/if}
+              <strong class="src-name" title={s.name}>{s.name}</strong>
+              {#each s.auto_tags ?? [] as at}
+                <span class="pill pill-tag">#{at}</span>
+              {/each}
+            </div>
+            {#if s.source_type === 'imap'}
+              <span class="src-url src-imap-label" title={s.url}>📬 {s.url}</span>
+            {:else}
+              <a
+                href={s.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                class="src-url"
+                title={s.url}
+              >
+                {s.url}
+              </a>
             {/if}
-            {#if s.is_verified_hub}<span class="pill">✓ Verified Hub</span>{/if}
-            <strong>{s.name}</strong>
-            {#each s.auto_tags ?? [] as at}
-              <span class="pill pill-tag">#{at}</span>
-            {/each}
+            <div class="sub">
+              Rate: {formatPollIntervalShort(s.poll_interval_mins, defaultPollIntervalMins)} · Failures: {s.consecutive_failures}
+              {#if s.region_hint}
+                · Region: {s.region_hint}{s.default_lat !== null && s.default_lng !== null ? ' ✓' : ''}
+              {/if}
+              {#if s.miniflux_feed_id} · Headless Miniflux #{s.miniflux_feed_id}{/if}
+              {#if s.reject_reason} · Tombstone: {s.reject_reason}{/if}
+            </div>
           </div>
-          <a href={s.url} target="_blank" rel="noopener noreferrer" class="src-url">{s.url}</a>
-          <div class="sub">
-            Rate: {formatPollIntervalShort(s.poll_interval_mins, defaultPollIntervalMins)} · Failures: {s.consecutive_failures}
-            {#if s.miniflux_feed_id} · Headless Miniflux #{s.miniflux_feed_id}{/if}
-            {#if s.reject_reason} · Tombstone: {s.reject_reason}{/if}
-          </div>
-        </div>
 
-        <div class="src-actions">
-          {#if s.status !== 'rejected' && s.source_type === 'rss'}
-            <select
-              class="row-rate-select"
-              aria-label={`RSS extraction mode for ${s.name}`}
-              value={s.extraction_mode}
-              onchange={(e) =>
-                handleRowExtractionMode(
-                  s,
-                  (e.currentTarget as HTMLSelectElement).value as SourceItem['extraction_mode']
-                )}
-            >
-              <option value="llm_extract">Full AI (Events/Tags)</option>
-              <option value="fast_rss">⚡ Fast-Track (Embed-Only)</option>
-            </select>
-            {#if s.extraction_mode === 'fast_rss'}
+          <div class="src-actions">
+            {#if s.status !== 'rejected' && s.source_type === 'rss'}
               <select
                 class="row-rate-select"
-                aria-label={`Default post type for ${s.name}`}
-                value={s.default_entity_type}
+                aria-label={`RSS extraction mode for ${s.name}`}
+                value={s.extraction_mode}
                 onchange={(e) =>
-                  handleRowDefaultEntityType(
+                  handleRowExtractionMode(
                     s,
-                    (e.currentTarget as HTMLSelectElement).value as SourceItem['default_entity_type']
+                    (e.currentTarget as HTMLSelectElement).value as SourceItem['extraction_mode']
                   )}
               >
-                <option value="article">article</option>
-                <option value="media">media</option>
-                <option value="discussion">discussion</option>
-                <option value="listing">listing</option>
+                <option value="llm_extract">Full AI (Events/Tags)</option>
+                <option value="fast_rss">⚡ Fast-Track (Embed-Only)</option>
               </select>
+              {#if s.extraction_mode === 'fast_rss'}
+                <select
+                  class="row-rate-select"
+                  aria-label={`Default post type for ${s.name}`}
+                  value={s.default_entity_type}
+                  onchange={(e) =>
+                    handleRowDefaultEntityType(
+                      s,
+                      (e.currentTarget as HTMLSelectElement).value as SourceItem['default_entity_type']
+                    )}
+                >
+                  <option value="article">article</option>
+                  <option value="media">media</option>
+                  <option value="discussion">discussion</option>
+                  <option value="listing">listing</option>
+                </select>
+              {/if}
             {/if}
-          {/if}
 
-          {#if s.status !== 'rejected' && s.source_type !== 'rss'}
-            <select
-              class="row-rate-select"
-              aria-label={`Polling rate for ${s.name}`}
-              value={sourceIntervalSelectValue(s)}
-              onchange={(e) => handleRowIntervalSelect(s, (e.currentTarget as HTMLSelectElement).value)}
-            >
-              <option value="global">Global ({formatMinutesCompact(defaultPollIntervalMins)})</option>
-              {#each POLL_INTERVAL_PRESETS as preset (preset.mins)}
-                <option value={String(preset.mins)}>Every {preset.label}</option>
-              {/each}
-              <option value="custom">
-                {s.poll_interval_mins !== null &&
-                !POLL_INTERVAL_PRESETS.some((p) => p.mins === s.poll_interval_mins)
-                  ? `Custom (${s.poll_interval_mins}m)`
-                  : 'Custom…'}
-              </option>
-            </select>
-            {#if customRowOpen[s.id]}
-              <input
-                type="number"
-                min="1"
-                max="10080"
-                class="mins-input"
-                bind:value={customRowInputs[s.id]}
-                placeholder="Mins"
-              />
-              <button type="button" onclick={() => handleSaveRowCustomInterval(s)}>Set</button>
+            {#if s.status !== 'rejected'}
+              <select
+                class="row-rate-select"
+                aria-label={`Polling rate for ${s.name}`}
+                value={sourceIntervalSelectValue(s)}
+                onchange={(e) =>
+                  handleRowIntervalSelect(s, (e.currentTarget as HTMLSelectElement).value)}
+              >
+                <option value="global">
+                  {s.source_type === 'rss'
+                    ? 'Miniflux Default'
+                    : `Global (${formatMinutesCompact(defaultPollIntervalMins)})`}
+                </option>
+                {#each POLL_INTERVAL_PRESETS as preset (preset.mins)}
+                  <option value={String(preset.mins)}>Every {preset.label}</option>
+                {/each}
+                <option value="custom">
+                  {s.poll_interval_mins !== null &&
+                  !POLL_INTERVAL_PRESETS.some((p) => p.mins === s.poll_interval_mins)
+                    ? `Custom (${s.poll_interval_mins}m)`
+                    : 'Custom…'}
+                </option>
+              </select>
+              {#if customRowOpen[s.id]}
+                <input
+                  type="number"
+                  min="1"
+                  max="10080"
+                  class="mins-input"
+                  bind:value={customRowInputs[s.id]}
+                  placeholder="Mins"
+                />
+                <button type="button" onclick={() => handleSaveRowCustomInterval(s)}>Set</button>
+              {/if}
             {/if}
-          {/if}
 
-          {#if s.status !== 'rejected'}
             <button
               type="button"
-              class="btn-primary"
-              disabled={Boolean(pollingSourceIds[s.id])}
-              onclick={() => runPollSingleSource(s)}
+              class={[editingSourceId === s.id && 'btn-primary']}
+              onclick={() => openEditDrawer(s)}
             >
-              {pollingSourceIds[s.id] ? 'Enqueuing…' : '⚡ Poll This Source'}
+              ✏️ Edit
             </button>
-          {/if}
-          {#if s.status !== 'active'}
-            <button type="button" onclick={() => setSourceStatus(s, 'active')}>Activate</button>
-          {/if}
-          {#if s.status === 'active'}
-            <button type="button" onclick={() => setSourceStatus(s, 'paused')}>Pause</button>
-          {/if}
-          {#if s.status !== 'rejected'}
-            <button type="button" class="btn-danger" onclick={() => setSourceStatus(s, 'rejected')}>
-              Reject (Tombstone)
-            </button>
-          {/if}
+
+            {#if s.status !== 'rejected'}
+              <button
+                type="button"
+                class="btn-primary"
+                disabled={Boolean(pollingSourceIds[s.id])}
+                onclick={() => runPollSingleSource(s)}
+              >
+                {pollingSourceIds[s.id] ? 'Enqueuing…' : '⚡ Poll This Source'}
+              </button>
+            {/if}
+            {#if s.status !== 'active'}
+              <button type="button" onclick={() => setSourceStatus(s, 'active')}>Activate</button>
+            {/if}
+            {#if s.status === 'active'}
+              <button type="button" onclick={() => setSourceStatus(s, 'paused')}>Pause</button>
+            {/if}
+            {#if s.status !== 'rejected'}
+              <button
+                type="button"
+                class="btn-danger"
+                onclick={() => setSourceStatus(s, 'rejected')}
+              >
+                Reject (Tombstone)
+              </button>
+            {/if}
+          </div>
         </div>
+
+        {#if editingSourceId === s.id}
+          <form class="edit-drawer" onsubmit={(e) => handleSaveEditSource(s, e)}>
+            <div class="edit-grid">
+              <label class="edit-field">
+                <span class="field-label">Source Name</span>
+                <input
+                  type="text"
+                  bind:value={editName}
+                  required
+                  maxlength="140"
+                  placeholder="Source display name"
+                />
+              </label>
+
+              {#if s.source_type === 'imap'}
+                <label class="edit-field">
+                  <span class="field-label">Gmail Label / IMAP Mailbox Path</span>
+                  <input
+                    type="text"
+                    bind:value={editImapMailbox}
+                    required
+                    placeholder="e.g. paintel-nsfw"
+                  />
+                </label>
+              {/if}
+
+              <label class="edit-field">
+                <span class="field-label">
+                  Region Hint
+                  {#if s.default_lat !== null && s.default_lng !== null}
+                    <span class="sub">({s.default_lat.toFixed(3)}, {s.default_lng.toFixed(3)})</span>
+                  {/if}
+                </span>
+                <input
+                  type="text"
+                  bind:value={editRegion}
+                  placeholder="City / Region (re-geocodes fallback coords)"
+                />
+              </label>
+
+              <label class="edit-field">
+                <span class="field-label">Polling Interval</span>
+                <div class="edit-interval-inline">
+                  <select aria-label="Edit source polling interval" bind:value={editIntervalSelect}>
+                    <option value="global">
+                      {s.source_type === 'rss'
+                        ? 'Miniflux Default (No override)'
+                        : `Follow Global (${formatMinutesCompact(defaultPollIntervalMins)})`}
+                    </option>
+                    {#each POLL_INTERVAL_PRESETS as preset (preset.mins)}
+                      <option value={String(preset.mins)}>Every {preset.label}</option>
+                    {/each}
+                    <option value="custom">Custom (minutes)…</option>
+                  </select>
+                  {#if editIntervalSelect === 'custom'}
+                    <input
+                      type="number"
+                      min="1"
+                      max="10080"
+                      class="mins-input"
+                      bind:value={editIntervalCustom}
+                      placeholder="Mins"
+                    />
+                  {/if}
+                </div>
+              </label>
+
+              {#if s.source_type === 'rss'}
+                <label class="edit-field">
+                  <span class="field-label">RSS Extraction Tier</span>
+                  <select bind:value={editExtractionMode}>
+                    <option value="llm_extract">Full AI Extraction (Events, Venues &amp; Tags)</option>
+                    <option value="fast_rss">Fast-Track Embed-Only</option>
+                  </select>
+                </label>
+                {#if editExtractionMode === 'fast_rss'}
+                  <label class="edit-field">
+                    <span class="field-label">Default Post Type</span>
+                    <select bind:value={editDefaultEntityType}>
+                      <option value="article">article</option>
+                      <option value="media">media</option>
+                      <option value="discussion">discussion</option>
+                      <option value="listing">listing</option>
+                    </select>
+                  </label>
+                {/if}
+              {/if}
+            </div>
+
+            {#if tags.length > 0}
+              <TagMultiSelect
+                label="Auto-apply Tags"
+                {tags}
+                selected={editAutoTags}
+                variant="primary"
+                optional={true}
+                placeholder="Search tags to auto-apply (e.g. #nsfw, #live-music)…"
+                helpText="Every newly ingested post from this source automatically inherits these tags."
+                onChange={(next) => (editAutoTags = next)}
+              />
+            {/if}
+
+            <div class="edit-actions">
+              <button type="submit" class="btn-primary" disabled={savingEdit}>
+                {savingEdit ? 'Saving & Geocoding…' : 'Save Changes'}
+              </button>
+              <button type="button" onclick={cancelEditDrawer} disabled={savingEdit}>
+                Cancel
+              </button>
+            </div>
+          </form>
+        {/if}
       </div>
     {/each}
   </div>
@@ -646,16 +896,35 @@
     flex-direction: column;
     gap: 0.55rem;
   }
-  .src-row {
+  .src-card {
     display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    align-items: center;
-    gap: 0.6rem;
-    padding: 0.7rem;
+    flex-direction: column;
+    gap: 0.7rem;
+    padding: 0.75rem 0.85rem;
     background: var(--bg-elevated);
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
+  }
+  .src-card-editing {
+    border-color: var(--accent, #6366f1);
+  }
+  .src-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0.85rem;
+  }
+  @media (max-width: 780px) {
+    .src-row {
+      grid-template-columns: 1fr;
+      align-items: flex-start;
+    }
+  }
+  .src-info {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.22rem;
   }
   .src-head {
     display: flex;
@@ -666,17 +935,90 @@
   }
   .job-btns,
   .filter-tabs,
-  .src-actions,
-  .src-title-line,
   .rss-tier-row {
     display: flex;
     flex-wrap: wrap;
     gap: 0.45rem;
     align-items: center;
   }
+  .src-title-line {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    align-items: center;
+    min-width: 0;
+  }
+  .src-name {
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .src-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 0.42rem;
+    align-items: center;
+  }
+  @media (max-width: 780px) {
+    .src-actions {
+      justify-content: flex-start;
+    }
+    .src-name {
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+  }
   .src-url {
+    display: block;
+    max-width: 100%;
     font-size: 0.82rem;
-    word-break: break-all;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .src-imap-label {
+    color: var(--text-muted);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+  .edit-drawer {
+    border-top: 1px solid var(--border);
+    padding-top: 0.75rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.7rem;
+  }
+  .edit-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 0.65rem;
+  }
+  .edit-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    min-width: 0;
+  }
+  .field-label {
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--text-muted);
+  }
+  .edit-interval-inline {
+    display: flex;
+    gap: 0.4rem;
+    align-items: center;
+  }
+  .edit-interval-inline select {
+    flex: 1;
+    min-width: 0;
+  }
+  .edit-actions {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
   }
   .sub {
     font-size: 0.78rem;

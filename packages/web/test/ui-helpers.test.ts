@@ -17,6 +17,8 @@ import {
   isLikedReaction,
   shouldRemoveCardFromFilterOnReaction,
   formatPauseUntilLabel,
+  normalizeSourceUrlInput,
+  buildPatchSourcePayload,
 } from '../src/lib/ui-helpers.js';
 
 describe('paintel-web Card & Calendar Pure UI Helpers', () => {
@@ -385,5 +387,64 @@ describe('paintel-web Card & Calendar Pure UI Helpers', () => {
     ];
     expect(filterAvailableSources(sampleSources, [1], '').map((s) => s.id)).toEqual([2]);
     expect(filterAvailableSources(sampleSources, [], 'sys').map((s) => s.id)).toEqual([1]);
+  });
+
+  it('normalizes Email / IMAP Label inputs to imap://<label> and builds safe PATCH /api/sources/:id payloads across rss, imap, scrape, and ical rows', () => {
+    expect(normalizeSourceUrlInput('paintel-nsfw', 'imap')).toBe('imap://paintel-nsfw');
+    expect(normalizeSourceUrlInput('  imap://Notifications/FetLife/ ', 'imap')).toBe(
+      'imap://Notifications/FetLife'
+    );
+    expect(normalizeSourceUrlInput('https://blog.example.org/rss', 'rss')).toBe(
+      'https://blog.example.org/rss'
+    );
+
+    // Edit IMAP source: name, mailbox label, #nsfw auto_tags, region_hint, custom numeric poll_interval_mins
+    const imapPatch = buildPatchSourcePayload({
+      sourceType: 'imap',
+      name: '  FetLife & F5Bot Alerts  ',
+      imapMailbox: 'paintel-nsfw',
+      autoTags: ['nsfw', 'community', 'nsfw'],
+      regionHint: '  Seattle, WA  ',
+      intervalSelect: 'custom',
+      intervalCustom: 15, // number from Svelte <input type="number">!
+    });
+    expect(imapPatch).toEqual({
+      name: 'FetLife & F5Bot Alerts',
+      url: 'imap://paintel-nsfw',
+      auto_tags: ['nsfw', 'community'],
+      region_hint: 'Seattle, WA',
+      poll_interval_mins: 15,
+    });
+
+    // Edit RSS source: supports poll_interval_mins preset or Follow Global Default (null) + clearing region_hint -> null
+    const rssPatch = buildPatchSourcePayload({
+      sourceType: 'rss',
+      name: 'Tech Feed',
+      autoTags: ['tech'],
+      regionHint: '   ',
+      intervalSelect: 'global',
+      intervalCustom: null,
+      extractionMode: 'fast_rss',
+      defaultEntityType: 'discussion',
+    });
+    expect(rssPatch).toEqual({
+      name: 'Tech Feed',
+      auto_tags: ['tech'],
+      region_hint: null,
+      poll_interval_mins: null,
+      extraction_mode: 'fast_rss',
+      default_entity_type: 'discussion',
+    });
+
+    expect(() =>
+      buildPatchSourcePayload({
+        sourceType: 'scrape',
+        name: 'Bad Custom Mins',
+        autoTags: [],
+        regionHint: '',
+        intervalSelect: 'custom',
+        intervalCustom: 0,
+      })
+    ).toThrow(/polling/i);
   });
 });

@@ -15,6 +15,19 @@ export interface OneHopCheckInput {
   sourceUrl: string;
 }
 
+function isAuthWalledHost(urlStr: string): boolean {
+  try {
+    const host = new URL(urlStr).hostname.toLowerCase();
+    return (
+      host === 'mail.google.com' ||
+      host === 'fetlife.com' ||
+      host.endsWith('.fetlife.com')
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function canOneHopEnrich(input: OneHopCheckInput): boolean {
   if (!input.isStub) return false;
   if (input.existingIsLeafEnriched) return false;
@@ -23,7 +36,7 @@ export function canOneHopEnrich(input: OneHopCheckInput): boolean {
   if (input.itemUrl.startsWith(`${sourceBase}#item-`) || input.itemUrl.includes('#item-')) {
     return false;
   }
-  if (isRedditHost(input.itemUrl)) {
+  if (isRedditHost(input.itemUrl) || isAuthWalledHost(input.itemUrl)) {
     return false;
   }
   return true;

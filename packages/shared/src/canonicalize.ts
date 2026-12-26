@@ -23,6 +23,36 @@ function isGoogleUrlWrapper(u: URL): boolean {
   return /(^|\.)google\.[a-z.]+$/i.test(u.hostname) && u.pathname === '/url';
 }
 
+function isGmailMessagePermalink(u: URL): boolean {
+  return (
+    u.hostname.toLowerCase() === 'mail.google.com' &&
+    /^#(?:all|inbox|label)\/[A-Za-z0-9_%-]+$/.test(u.hash)
+  );
+}
+
+/**
+ * Canonicalizes a Gmail label or IMAP mailbox path as `imap://<mailbox-path>`,
+ * preserving exact mailbox case while rejecting empty or control-character inputs.
+ */
+export function canonicalizeImapSourceUrl(rawInput: string | null | undefined): string | null {
+  if (!rawInput || typeof rawInput !== 'string') return null;
+  let cleaned = rawInput.trim();
+  if (!cleaned || /[\x00-\x1f\x7f]/.test(cleaned)) return null;
+  cleaned = cleaned.replace(/^imaps?:\/\//i, '').trim();
+  cleaned = cleaned.replace(/^\/+|\/+$/g, '').trim();
+  if (!cleaned) return null;
+  return `imap://${cleaned}`;
+}
+
+/**
+ * Extracts the IMAP mailbox/label path from `imap://<mailbox-path>` or a raw label string.
+ */
+export function extractImapMailboxPath(imapUrlOrLabel: string | null | undefined): string | null {
+  const canon = canonicalizeImapSourceUrl(imapUrlOrLabel);
+  if (!canon) return null;
+  return canon.slice('imap://'.length);
+}
+
 export function isRedditHost(hostnameOrUrl: string): boolean {
   let host = hostnameOrUrl.trim().toLowerCase();
   if (host.includes('://')) {
@@ -75,8 +105,15 @@ export function canonicalizeUrl(extracted: string, baseUrl?: string): string | n
     return null;
   }
 
-  // Strip external #fragment unless synthetic #item- or #uid-
-  if (u.hash && !u.hash.startsWith('#item-') && !u.hash.startsWith('#uid-')) {
+  const preserveGmailHash = isGmailMessagePermalink(u);
+
+  // Strip external #fragment unless synthetic #item-, #uid-, or Gmail #all/<hash> permalink
+  if (
+    u.hash &&
+    !u.hash.startsWith('#item-') &&
+    !u.hash.startsWith('#uid-') &&
+    !preserveGmailHash
+  ) {
     u.hash = '';
   }
 
@@ -107,8 +144,8 @@ export function canonicalizeUrl(extracted: string, baseUrl?: string): string | n
     u.searchParams.delete(key);
   }
 
-  // Strip trailing slash (except root '/')
-  if (u.pathname.length > 1) {
+  // Strip trailing slash (except root '/' and Gmail /mail/u/0/#all/<hash> permalinks)
+  if (u.pathname.length > 1 && !preserveGmailHash) {
     u.pathname = u.pathname.replace(/\/+$/, '') || '/';
   }
 

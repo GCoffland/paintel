@@ -1,6 +1,6 @@
 {
   "name": "@paintel/api",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "type": "module",
   "license": "MIT",
   "main": "./dist/index.js",
@@ -16,11 +16,13 @@
     "@fastify/cors": "^10.0.2",
     "@fastify/swagger": "^9.4.0",
     "@fastify/type-provider-typebox": "^5.1.0",
-    "@paintel/shared": "0.1.1",
+    "@paintel/shared": "0.1.2",
     "@sinclair/typebox": "^0.34.15",
     "croner": "^9.0.0",
     "fastify": "^5.2.0",
+    "imapflow": "^2.15.2",
     "luxon": "^3.5.0",
+    "mailparser": "^3.15.13",
     "node-ical": "^0.27.7",
     "p-limit": "^6.2.0",
     "pg": "^8.13.3",
@@ -32,6 +34,7 @@
     "@electric-sql/pglite-pgvector": "^0.2.0",
     "@electric-sql/pglite-postgis": "^0.3.4",
     "@types/luxon": "^3.4.2",
+    "@types/mailparser": "^3.9.0",
     "@types/pg": "^8.11.11"
   }
 }

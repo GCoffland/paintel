@@ -163,8 +163,8 @@ export class ItemsRepository {
   async upsertSeenUrl(params: {
     urlHash: string;
     url: string;
-    canonicalItemId: number;
-    rssFingerprint: string | null;
+    canonicalItemId: number | null;
+    rssFingerprint?: string | null;
   }): Promise<void> {
     await this.pool.query(
       `INSERT INTO seen_urls (url_hash, url, canonical_item_id, rss_fingerprint, last_seen_at)
@@ -173,7 +173,7 @@ export class ItemsRepository {
          SET canonical_item_id = EXCLUDED.canonical_item_id,
              rss_fingerprint = COALESCE(EXCLUDED.rss_fingerprint, seen_urls.rss_fingerprint),
              last_seen_at = NOW()`,
-      [params.urlHash, params.url, params.canonicalItemId, params.rssFingerprint]
+      [params.urlHash, params.url, params.canonicalItemId, params.rssFingerprint ?? null]
     );
   }
 

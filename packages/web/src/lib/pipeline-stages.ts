@@ -3,6 +3,7 @@ export type KnownPipelineStage =
   | 'scrape'
   | 'miniflux'
   | 'ical'
+  | 'imap'
   | 'one_hop'
   | 'extract'
   | 'geocode'
@@ -27,6 +28,7 @@ export const ALL_PIPELINE_STAGES: readonly KnownPipelineStage[] = [
   'scrape',
   'miniflux',
   'ical',
+  'imap',
   'one_hop',
   'extract',
   'geocode',
@@ -78,6 +80,16 @@ export const PIPELINE_STAGE_METADATA: Record<KnownPipelineStage, PipelineStageMe
       'Downloads .ics calendar feeds over the SSRF-guarded HTTP fetcher, groups recurring series with rescheduled/cancelled exceptions, and updates event schedules.',
     example:
       'Example: Imports weekly recurring meetups and marks a single cancelled holiday date without deleting the series.',
+  },
+  imap: {
+    stage: 'imap',
+    title: 'Email Notification Poll (Direct IMAP)',
+    usesGpu: true,
+    badgeLabel: 'GPU',
+    description:
+      'Connects to an IMAP mailbox/label, fetches UNSEEN notification emails (e.g. F5Bot Reddit alerts and FetLife event/group notifications), strips footer boilerplate, extracts the target content URL and structured post fields with the local LLM, and marks processed emails Read.',
+    example:
+      'Example: Polls Gmail label imap://paintel-nsfw, extracts an event or Reddit thread URL, applies #nsfw auto-tags, and marks the email \\Seen.',
   },
   one_hop: {
     stage: 'one_hop',

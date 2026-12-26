@@ -34,6 +34,7 @@ describe('Versioned non-destructive SQL migrations on real WASM PostgreSQL + pgv
         '001_baseline.sql',
         '002_system_settings_and_backoff.sql',
         '003_persistent_jobs_and_provenance.sql',
+        '004_imap_sources.sql',
       ]);
 
       // Re-running is an idempotent no-op
@@ -42,9 +43,8 @@ describe('Versioned non-destructive SQL migrations on real WASM PostgreSQL + pgv
       expect(secondRun.alreadyApplied).toEqual([
         '001_baseline.sql',
         '002_system_settings_and_backoff.sql',
-        '003_persistent_jobs_and_backoff_or_provenance'.startsWith('003')
-          ? '003_persistent_jobs_and_provenance.sql'
-          : '',
+        '003_persistent_jobs_and_provenance.sql',
+        '004_imap_sources.sql',
       ]);
 
       // Schema check passes 100%
@@ -349,7 +349,23 @@ describe('Versioned non-destructive SQL migrations on real WASM PostgreSQL + pgv
         '001_baseline.sql',
         '002_system_settings_and_backoff.sql',
         '003_persistent_jobs_and_provenance.sql',
+        '004_imap_sources.sql',
       ]);
+
+      // Verify 004_imap_sources.sql updated sources_source_type_check and pipeline_logs_stage_check to allow 'imap'
+      const imapSrc = await pool.query<{ id: number }>(
+        `INSERT INTO sources (name, url, source_type, status)
+         VALUES ($1::text, $2::text, $3::text, $4::text)
+         RETURNING id`,
+        ['Notifications Mailbox', 'imap://paintel-notifications', 'imap', 'active']
+      );
+      expect(imapSrc.rows[0].id).toBeGreaterThan(0);
+
+      await pool.query(
+        `INSERT INTO pipeline_logs (stage, level, source_id, message)
+         VALUES ($1::text, $2::text, $3::int, $4::text)`,
+        ['imap', 'info', imapSrc.rows[0].id, 'Polled IMAP label']
+      );
 
       // All 15 tables verified
       const schemaCheck = await verifyLiveSchemaNonDestructive(pool);

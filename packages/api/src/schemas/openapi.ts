@@ -418,7 +418,7 @@ export const CreateSourceTypeInputSchema = Type.Union([
 
 export const CreateSourceBodySchema = Type.Object({
   name: Type.String({ minLength: 1, maxLength: 140 }),
-  url: Type.String({ minLength: 4 }),
+  url: Type.String({ minLength: 1, maxLength: 1500 }),
   source_type: Type.Optional(CreateSourceTypeInputSchema),
   auto_tags: Type.Optional(Type.Array(Type.String())),
   timezone_hint: Type.Optional(Type.String()),
@@ -443,11 +443,14 @@ export const ImportOpmlResponseSchema = Type.Object({
 
 export const PatchSourceBodySchema = Type.Object({
   name: Type.Optional(Type.String({ minLength: 1, maxLength: 140 })),
+  url: Type.Optional(Type.String({ minLength: 1, maxLength: 1500 })),
   status: Type.Optional(SourceStatusSchema),
   reject_reason: Type.Optional(Type.Union([Type.String(), Type.Null()])),
   auto_tags: Type.Optional(Type.Array(Type.String())),
   timezone_hint: Type.Optional(Type.String()),
   region_hint: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  default_lat: Type.Optional(Type.Union([Type.Number({ minimum: -90, maximum: 90 }), Type.Null()])),
+  default_lng: Type.Optional(Type.Union([Type.Number({ minimum: -180, maximum: 180 }), Type.Null()])),
   poll_interval_mins: Type.Optional(
     Type.Union([Type.Integer({ minimum: 1, maximum: 10080 }), Type.Null()])
   ),

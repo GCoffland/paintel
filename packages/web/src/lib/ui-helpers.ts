@@ -2,6 +2,7 @@ import type {
   CalendarOccurrence,
   Feed,
   FeedItemCard,
+  PatchSourceBody,
   SourceItem,
   TagItem,
   UpsertFeedBody,
@@ -705,4 +706,87 @@ export function formatPauseUntilLabel(
     return rem > 0 ? `Resumes in ${hrs}h ${rem}m` : `Resumes in ${hrs}h`;
   }
   return `Resumes in ${diffMins}m`;
+}
+
+export function normalizeSourceUrlInput(
+  rawUrlOrLabel: unknown,
+  sourceType: string
+): string {
+  const trimmed = safeTrim(rawUrlOrLabel);
+  if (!trimmed) return '';
+  if (sourceType === 'imap' || /^imaps?:\/\//i.test(trimmed)) {
+    const stripped = trimmed
+      .replace(/^imaps?:\/\//i, '')
+      .trim()
+      .replace(/^\/+|\/+$/g, '')
+      .trim();
+    return stripped ? `imap://${stripped}` : '';
+  }
+  return trimmed;
+}
+
+export interface EditSourceFormInput {
+  sourceType: SourceItem['source_type'];
+  name: unknown;
+  imapMailbox?: unknown;
+  autoTags?: readonly string[] | null;
+  regionHint?: unknown;
+  intervalSelect: string;
+  intervalCustom?: unknown;
+  extractionMode?: SourceItem['extraction_mode'];
+  defaultEntityType?: SourceItem['default_entity_type'];
+}
+
+export function buildPatchSourcePayload(input: EditSourceFormInput): PatchSourceBody {
+  const cleanName = safeTrim(input.name);
+  if (!cleanName) {
+    throw new Error('Source name is required.');
+  }
+
+  let pollIntervalMins: number | null = null;
+  if (input.intervalSelect === 'custom') {
+    const parsed = parseOptionalInt(input.intervalCustom);
+    if (!parsed || parsed < 1 || parsed > 10080) {
+      throw new Error('Custom source polling interval must be between 1 and 10080 minutes.');
+    }
+    pollIntervalMins = parsed;
+  } else if (input.intervalSelect !== 'global') {
+    const preset = parseOptionalInt(input.intervalSelect);
+    if (!preset || preset < 1) {
+      throw new Error('Invalid polling interval preset.');
+    }
+    pollIntervalMins = preset;
+  }
+
+  const dedupTags = Array.isArray(input.autoTags)
+    ? Array.from(new Set(input.autoTags.map((t) => safeTrim(t)).filter(Boolean)))
+    : [];
+
+  const cleanRegion = safeTrim(input.regionHint) || null;
+
+  const payload: PatchSourceBody = {
+    name: cleanName,
+    auto_tags: dedupTags,
+    region_hint: cleanRegion,
+    poll_interval_mins: pollIntervalMins,
+  };
+
+  if (input.sourceType === 'imap' && input.imapMailbox !== undefined) {
+    const normalizedImap = normalizeSourceUrlInput(input.imapMailbox, 'imap');
+    if (!normalizedImap) {
+      throw new Error('IMAP mailbox / Gmail label is required.');
+    }
+    payload.url = normalizedImap;
+  }
+
+  if (input.sourceType === 'rss') {
+    if (input.extractionMode) {
+      payload.extraction_mode = input.extractionMode;
+    }
+    if (input.defaultEntityType) {
+      payload.default_entity_type = input.defaultEntityType;
+    }
+  }
+
+  return payload;
 }

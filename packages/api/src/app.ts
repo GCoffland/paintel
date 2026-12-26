@@ -16,7 +16,9 @@ import { registerTagsRoutes } from './routes/tags.js';
 import type { RouteContext } from './routes/utils.js';
 import { registerWebhooksRoutes } from './routes/webhooks.js';
 import { verifyBearerToken } from './security/auth.js';
+import type { GeocoderProvider } from './services/geocoder/index.js';
 import { SystemUpdaterService } from './services/system-updater.js';
+import type { ImapMailboxAdapter } from './workers/ingestors/imap-ingestor.js';
 import { PipelineEngine } from './workers/pipeline.js';
 import { WorkerScheduler } from './workers/scheduler.js';
 
@@ -36,6 +38,8 @@ export interface BuildApiAppOptions {
   config: ApiConfig;
   pool?: DbPoolLike;
   updater?: SystemUpdaterService;
+  geocoderProvider?: GeocoderProvider;
+  imapAdapter?: ImapMailboxAdapter;
   getMigrationError?: () => string | null;
 }
 
@@ -43,7 +47,12 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
   const { config } = options;
   const ownsPool = !options.pool;
   const pool = options.pool ?? createDbPool(config.databaseUrl);
-  const pipeline = new PipelineEngine(pool, config);
+  const pipeline = new PipelineEngine(
+    pool,
+    config,
+    options.geocoderProvider,
+    options.imapAdapter
+  );
   await pipeline.ollamaPause.loadFromDb().catch(() => {});
   const scheduler = new WorkerScheduler(pipeline);
   const updater =
@@ -101,7 +110,7 @@ export async function buildApiApp(options: BuildApiAppOptions): Promise<FastifyI
       info: {
         title: 'paintel-api',
         description: 'Personal World-Model & Standing-Query Engine REST API',
-        version: '0.1.8',
+        version: '0.1.9',
       },
       components: {
         securitySchemes: {

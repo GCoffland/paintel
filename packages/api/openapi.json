@@ -3,7 +3,7 @@
   "info": {
     "title": "paintel-api",
     "description": "Personal World-Model & Standing-Query Engine REST API",
-    "version": "0.1.8"
+    "version": "0.1.9"
   },
   "components": {
     "securitySchemes": {
@@ -479,6 +479,12 @@
                 {
                   "type": "string",
                   "enum": [
+                    "imap"
+                  ]
+                },
+                {
+                  "type": "string",
+                  "enum": [
                     "one_hop"
                   ]
                 },
@@ -586,6 +592,12 @@
                               "type": "string",
                               "enum": [
                                 "ical"
+                              ]
+                            },
+                            {
+                              "type": "string",
+                              "enum": [
+                                "imap"
                               ]
                             },
                             {
@@ -4906,7 +4918,7 @@
     },
     "/api/sources": {
       "get": {
-        "summary": "List all scrape, RSS, and iCal sources (including tombstones)",
+        "summary": "List all scrape, RSS, iCal, and IMAP sources (including tombstones)",
         "tags": [
           "sources"
         ],
@@ -4969,6 +4981,12 @@
                             "type": "string",
                             "enum": [
                               "ical"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "imap"
                             ]
                           }
                         ]
@@ -5149,7 +5167,7 @@
         }
       },
       "post": {
-        "summary": "Register a new scrape, RSS, or iCal source (supports headless Miniflux auto-discovery)",
+        "summary": "Register a new scrape, RSS, iCal, or IMAP email label source (supports headless Miniflux auto-discovery)",
         "tags": [
           "sources"
         ],
@@ -5170,7 +5188,8 @@
                     "type": "string"
                   },
                   "url": {
-                    "minLength": 4,
+                    "minLength": 1,
+                    "maxLength": 1500,
                     "type": "string"
                   },
                   "source_type": {
@@ -5199,6 +5218,12 @@
                             "type": "string",
                             "enum": [
                               "ical"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "imap"
                             ]
                           }
                         ]
@@ -5366,6 +5391,12 @@
                           "type": "string",
                           "enum": [
                             "ical"
+                          ]
+                        },
+                        {
+                          "type": "string",
+                          "enum": [
+                            "imap"
                           ]
                         }
                       ]
@@ -5688,7 +5719,7 @@
     },
     "/api/sources/{id}": {
       "patch": {
-        "summary": "Update or pause/reject a source (2-way syncs disabled/delete state with headless Miniflux)",
+        "summary": "Update or pause/reject a source (re-geocodes default_coords on region_hint changes and 2-way syncs headless Miniflux)",
         "tags": [
           "sources"
         ],
@@ -5702,6 +5733,11 @@
                   "name": {
                     "minLength": 1,
                     "maxLength": 140,
+                    "type": "string"
+                  },
+                  "url": {
+                    "minLength": 1,
+                    "maxLength": 1500,
                     "type": "string"
                   },
                   "status": {
@@ -5749,6 +5785,30 @@
                     "anyOf": [
                       {
                         "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "default_lat": {
+                    "anyOf": [
+                      {
+                        "minimum": -90,
+                        "maximum": 90,
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "default_lng": {
+                    "anyOf": [
+                      {
+                        "minimum": -180,
+                        "maximum": 180,
+                        "type": "number"
                       },
                       {
                         "type": "null"
@@ -5887,6 +5947,12 @@
                           "type": "string",
                           "enum": [
                             "ical"
+                          ]
+                        },
+                        {
+                          "type": "string",
+                          "enum": [
+                            "imap"
                           ]
                         }
                       ]
@@ -6056,6 +6122,28 @@
                       ]
                     },
                     "created_at": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "message": {
                       "type": "string"
                     }
                   }
