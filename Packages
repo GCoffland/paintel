@@ -1,0 +1,82 @@
+Package: paintel-api
+Architecture: amd64
+Version: 0.1.8-1
+Priority: optional
+Section: web
+Maintainer: paintel maintainers <noreply@users.noreply.github.com>
+Installed-Size: 70388
+Depends: nodejs (>= 20.0.0), ca-certificates, adduser, libc6 (>= 2.25)
+Filename: ./paintel-api_0.1.8-1_amd64.deb
+Size: 15123012
+MD5sum: 7919b2ad9450745ceedc12059e27497d
+SHA1: 66f5cc3e70eee3a1469d355906515a96f7c69593
+SHA256: b04d35f02d6a2dd52e95af6991dcc46051b353bc4272ef5c9519ebba3a36e481
+SHA512: aee96c8c19d3cf1ac79bf0d53277c260504f58f147902c3142939ffa787592b4a34f633465ceafcf351027088441aebca6e781f2b1b6c0e71c4d89cc46fcfdca
+Homepage: https://github.com/GCoffland/paintel
+Description: Personal World-Model & Standing-Query Engine REST/OpenAPI Backend
+ Headless Fastify OpenAPI 3.1 backend and background ingestion workers for
+ paintel, integrating PostGIS + pgvector, Ollama inference, Firecrawl,
+ SearXNG, Miniflux RSS webhooks, iCal UID/RRULE expansion, and Bayesian
+ Canopy taste prototype ranking.
+
+Package: paintel-api
+Architecture: amd64
+Version: 0.1.9-1
+Priority: optional
+Section: web
+Maintainer: paintel maintainers <noreply@users.noreply.github.com>
+Installed-Size: 80764
+Depends: nodejs (>= 20.0.0), ca-certificates, adduser, libc6 (>= 2.25)
+Filename: ./paintel-api_0.1.9-1_amd64.deb
+Size: 16249604
+MD5sum: a0b2dae90984bee53ed233c884b34b55
+SHA1: 111d49ce154d6b141a8cd1397f3938b1afd8bad4
+SHA256: 76014c7acfeebfdc446ccd982745b7b69000cd32412db03875a29aa0c8284b54
+SHA512: 996d9f4a761ca2093d3fcb4eb12ef97b65359a89f1ae7a9671ed74cc974192f4c0a391efa71b10e0e83b17f5e853d45ef751eb3e9d0f27269e292ec7e4816912
+Homepage: https://github.com/GCoffland/paintel
+Description: Personal World-Model & Standing-Query Engine REST/OpenAPI Backend
+ Headless Fastify OpenAPI 3.1 backend and background ingestion workers for
+ paintel, integrating PostGIS + pgvector, Ollama inference, Firecrawl,
+ SearXNG, Miniflux RSS webhooks, iCal UID/RRULE expansion, and Bayesian
+ Canopy taste prototype ranking.
+
+Package: paintel-web
+Architecture: amd64
+Version: 0.1.10-1
+Priority: optional
+Section: web
+Maintainer: paintel maintainers <noreply@users.noreply.github.com>
+Installed-Size: 2964
+Depends: nodejs (>= 20.0.0), ca-certificates, adduser
+Filename: ./paintel-web_0.1.10-1_amd64.deb
+Size: 418828
+MD5sum: 0844dfbac85b6ea1766c9284c8410506
+SHA1: a303851b8059e9264d1c0465ddac4f896bec2a74
+SHA256: 99a7fb9e8458391dbfa1ec6219ce2286019728663ddaa499ef5042d11c503c2b
+SHA512: eb79f6e04286cd62943dd9c4a057352aa6e39e6765d91da36f010aad13d8e82960197bc2a2aa401a815e8af92d242cb8af83882cb88ea228675a0770cb84c693
+Homepage: https://github.com/GCoffland/paintel
+Description: Stateless Web UI Frontend for paintel Standing-Query Engine
+ Dark-mode responsive SvelteKit adapter-node frontend for paintel,
+ proxying authenticated REST calls server-side to paintel-api with
+ zero PostgreSQL credentials.
+
+Package: paintel-web
+Architecture: amd64
+Version: 0.1.11-1
+Priority: optional
+Section: web
+Maintainer: paintel maintainers <noreply@users.noreply.github.com>
+Installed-Size: 2992
+Depends: nodejs (>= 20.0.0), ca-certificates, adduser
+Filename: ./paintel-web_0.1.11-1_amd64.deb
+Size: 422542
+MD5sum: e05aa35de6bb65d3e67f8edb6f2e75c0
+SHA1: 8712a97e8564ffe5c08e1a089d9bc04e34c13441
+SHA256: 4b4a8eb4373ffa83096b4a76153677f068c3a4ca97ba972495e97f282650b6d9
+SHA512: 3f6d2c2df84f82a730c848d768f06ed81d2279658a2c5719a0f8d2db9ab90f933f207ff1078ed90f6440ce1e023ad0be4cd52a4cf1097d66c776023b724e8996
+Homepage: https://github.com/GCoffland/paintel
+Description: Stateless Web UI Frontend for paintel Standing-Query Engine
+ Dark-mode responsive SvelteKit adapter-node frontend for paintel,
+ proxying authenticated REST calls server-side to paintel-api with
+ zero PostgreSQL credentials.
+

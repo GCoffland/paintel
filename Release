@@ -1,0 +1,22 @@
+Architectures: amd64 all
+Codename: stable
+Date: Sat, 26 Dec 2026 08:51:54 +0000
+Label: GCoffland/paintel
+Origin: GCoffland/paintel
+Suite: stable
+MD5Sum:
+ 7dd3e872f263bd8a6b6aceaf6907d11b             3710 Packages
+ ab0df217f27d3653f1ba7bb3557b6237             1430 Packages.gz
+ dbabb6a1031f8ddc7f92d0102089e31a              145 Release
+SHA1:
+ ac0d30d33eb05e6ee58562a5a01a781e0fb870f6             3710 Packages
+ dcb5fb216ee7095a3f08584fa8f94e73fc9bab19             1430 Packages.gz
+ 2fe4e7586eaf7f5db824ecac774cb61e6474030b              145 Release
+SHA256:
+ 5157698a7509cbdc5ad4a59a2c56757a1d74d4a25c764d6bfd4e72f60f8f7cf4             3710 Packages
+ 6490d9981e80d0779aa874c1c274a294f5155c971bb30ce33edd5e11d2c181a8             1430 Packages.gz
+ d3f46ad10f4814056db552d57c951682764d13ba0bffd5e172c03dc950a17dd3              145 Release
+SHA512:
+ 62011c11d32bb214e9af3f4152682bc67f141fc2c526bc1f66628792758ae7a002675b35cc1517a08443a4182853d5ab1127c4f88fee5e1492682122ae3e5953             3710 Packages
+ 6b53dab0d1f062c3937061dfe244cdd7ce36ed65f3c70ef9af4e649938d2e5bf40e02ec21f697e13e8e9a94226ae65f78aaa617bd1b31a075b49790ce5b323f8             1430 Packages.gz
+ 8c2ba229d169459f2bff11dd25a9a5c34785c3c334f082c4852a7db09579aca31a6e488758a03791a1f380e200b5a0e81e4de9d099d0317befc8d32be482c46c              145 Release
